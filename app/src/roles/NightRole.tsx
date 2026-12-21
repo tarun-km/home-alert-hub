@@ -13,7 +13,8 @@ import { t } from '../i18n';
 import { keepAwake, rearmWakeLockOnVisible, speak } from '../platform/device';
 import { chime } from '../platform/sound';
 import { Icon } from '../ui/icons';
-import { IconButton, Modal, Toggle, useTick } from '../ui/kit';
+import { IconButton, Modal, ToggleRow, useTick } from '../ui/kit';
+import { Lens, useScene } from '../ui/SceneView';
 
 function inWindow(now: Date, from: string, to: string): boolean {
   const mins = now.getHours() * 60 + now.getMinutes();
@@ -82,49 +83,55 @@ export function NightRole() {
     comfort(r);
   };
 
-  const day = date.toLocaleDateString(settings.language === 'hi' ? 'hi-IN' : 'en-IN', { weekday: 'long' });
-  const time = date.toLocaleTimeString(settings.language === 'hi' ? 'hi-IN' : 'en-IN', { hour: 'numeric', minute: '2-digit' });
+  const locale = settings.language === 'hi' ? 'hi-IN' : 'en-IN';
+  const day = date.toLocaleDateString(locale, { weekday: 'long' });
+  const parts = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hour12: true }).formatToParts(date);
+  const time = parts.filter((x) => ['hour', 'minute', 'literal'].includes(x.type)).map((x) => x.value).join('').trim();
+  const period = parts.find((x) => x.type === 'dayPeriod')?.value ?? '';
+  const partOfDay = t(date.getHours() < 5 || date.getHours() >= 20 ? 'night.part.night' : date.getHours() < 12 ? 'night.part.morning' : date.getHours() < 17 ? 'night.part.afternoon' : 'night.part.evening');
+  const coming = reassure ? (reassure.ackBy && reassure.ackBy !== 'phone' ? reassure.ackBy : carer) : null;
+
+  // A low lamp all night. When someone is coming the lamp gets brighter, but never floods:
+  // a bright screen at 3 am would wake and upset the person it is meant to calm.
+  useScene(coming ? { glow: 0.95, spin: 0.3, dim: 0.12 } : night ? { glow: 0.42, dim: 0.42, spin: 0.04 } : { glow: 0.8, spin: 0.08 });
 
   return (
-    <main className="shell" aria-label={t('role.night.short')} style={{ justifyContent: 'space-between' }}>
+    <main className="shell narrow" aria-label={t('role.night.short')}>
       <div className="topbar">
-        <span className="eyebrow">{t('night.eyebrow')}</span>
-        <div className="topbar-actions">
-          <IconButton icon="moon" label={t('night.record')} onClick={() => setSetup(true)} />
-          <IconButton icon="settings" label={t('common.settings')} onClick={() => go('settings')} />
+        <span className="title">
+          {day}, {partOfDay}
+        </span>
+        <div className="topbar-actions" style={{ opacity: 0.6 }}>
+          <IconButton icon="settings" label={t('common.settings')} onClick={() => setSetup(true)} />
         </div>
       </div>
 
-      <section className="stack" style={{ gap: 14, alignItems: 'center', textAlign: 'center', marginTop: '6vh' }}>
-        <div className="clock num" aria-label={time}>
+      <section className="stack" style={{ flex: 1, justifyContent: 'center', gap: 22 }}>
+        <Lens className="night-lens" />
+        <div className="clock num" style={{ textAlign: 'center' }} aria-label={`${time} ${period}`}>
           {time}
+          <small>{period}</small>
         </div>
-        <div className="title">{day}</div>
-        <div className="display" style={{ fontSize: '2.2rem', marginTop: 24, maxWidth: 460 }}>
-          {reassure ? t('night.wait', { name: reassure.ackBy && reassure.ackBy !== 'phone' ? reassure.ackBy : carer }) : night ? settings.night.message || t('night.message') : t('night.day')}
-        </div>
-        {!reassure && night && <p className="subtitle muted">{t('night.nearby', { name: carer })}</p>}
-        {reassure && (
-          <span className="orange" aria-hidden="true">
-            <Icon name="heart" className="icon" />
-          </span>
-        )}
       </section>
 
-      <div className="stack">
-        <button className="btn primary xl block" style={{ minHeight: 110, fontSize: '1.6rem' }} onClick={askHelp}>
-          <Icon name="bell" /> {t('night.help')}
+      <section className="stack center" aria-live="polite" style={{ gap: 12, minHeight: 150 }}>
+        <h1 className="display">{coming ? t('night.wait', { name: coming }) : night ? settings.night.message || t('night.message') : t('night.day')}</h1>
+        {!coming && <p className="title muted">{t('night.nearby', { name: carer })}</p>}
+      </section>
+
+      <button className="btn primary hero-btn block" onClick={askHelp}>
+        {t('night.help')}
+      </button>
+      {demo && peers && (
+        <button className="chip" style={{ alignSelf: 'center' }} onClick={() => peers.raise('bed-exit', 'sensor')}>
+          {t('night.simulate')}
         </button>
-        {demo && peers && (
-          <button className="chip" style={{ alignSelf: 'center' }} onClick={() => peers.raise('bed-exit', 'sensor')}>
-            {t('night.simulate')}
-          </button>
-        )}
-      </div>
+      )}
 
       {setup && (
         <NightSetup
           onClose={() => setSetup(false)}
+          onMore={() => go('settings')}
           value={settings.night}
           onChange={(night) => update((s) => ({ ...s, night }))}
           speech={settings.a11y.speech}
@@ -137,12 +144,14 @@ export function NightRole() {
 
 function NightSetup({
   onClose,
+  onMore,
   value,
   onChange,
   speech,
   onSpeech,
 }: {
   onClose: () => void;
+  onMore: () => void;
   value: { caregiverName: string; message: string; voiceClip: string; from: string; to: string };
   onChange: (v: { caregiverName: string; message: string; voiceClip: string; from: string; to: string }) => void;
   speech: boolean;
@@ -178,18 +187,18 @@ function NightSetup({
   };
 
   return (
-    <Modal onClose={onClose} label={t('night.record')}>
-      <div className="stack" style={{ gap: 16 }}>
-        <div className="card-row">
+    <Modal onClose={onClose} label={t('night.eyebrow')}>
+      <div className="stack" style={{ gap: 20 }}>
+        <div className="row spread">
           <h2 className="title">{t('night.eyebrow')}</h2>
           <IconButton icon="x" label={t('common.close')} onClick={onClose} />
         </div>
         <label className="field">
-          <span className="label">{t('setup.name.caregiver')}</span>
+          <span className="label">{t('night.who')}</span>
           <input className="input" value={value.caregiverName} onChange={(e) => onChange({ ...value, caregiverName: e.target.value })} />
         </label>
         <label className="field">
-          <span className="label">{t('night.message')}</span>
+          <span className="label">{t('night.words')}</span>
           <input className="input" value={value.message} placeholder={t('night.message')} onChange={(e) => onChange({ ...value, message: e.target.value })} />
         </label>
         <div className="grid-2">
@@ -205,9 +214,9 @@ function NightSetup({
         <div className="card stack">
           <span className="subtitle">{t('night.record')}</span>
           <span className="label">{t('night.recordHint')}</span>
-          <div className="row">
-            <button className={`btn ${recording ? 'primary' : ''}`} onClick={() => void record()}>
-              <Icon name={recording ? 'pause' : 'mic'} /> {recording ? t('common.done') : t('night.record')}
+          <div className="row wrap">
+            <button className={`btn ${recording ? 'primary' : 'light'}`} onClick={() => void record()}>
+              <Icon name={recording ? 'pause' : 'mic'} /> {recording ? t('common.done') : t('night.recordNow')}
             </button>
             {value.voiceClip && (
               <button className="btn ghost" onClick={() => void new Audio(value.voiceClip).play()}>
@@ -216,10 +225,10 @@ function NightSetup({
             )}
           </div>
         </div>
-        <div className="list-item">
-          <div className="grow">{t('settings.speech')}</div>
-          <Toggle checked={speech} onChange={onSpeech} label={t('settings.speech')} />
-        </div>
+        <ToggleRow label={t('settings.speech')} checked={speech} onChange={onSpeech} />
+        <button className="btn block" onClick={onMore}>
+          {t('night.more')}
+        </button>
       </div>
     </Modal>
   );

@@ -14,7 +14,6 @@ export const TARGETS = {
   wakeShare: 0.9,
   ackWithinSec: 120,
   selfTestEveryDays: 7,
-  heartbeatStaleMin: 15,
 };
 
 export interface WakeTest {
@@ -146,8 +145,16 @@ export function soundPrecision(events: SoundEvent[]): SoundPrecision[] {
     .sort((x, y) => y.detections - x.detections);
 }
 
-export function staleDevices(devices: DeviceSeen[], now = Date.now()): DeviceSeen[] {
-  return devices.filter((d) => now - d.lastSeen > TARGETS.heartbeatStaleMin * 60_000);
+export function staleDevices(devices: DeviceSeen[], staleMs: number, now = Date.now()): DeviceSeen[] {
+  return devices.filter((d) => now - d.lastSeen > staleMs);
+}
+
+/** Median time this caregiver took to answer, measured on their own clock only. */
+export function answerTime(records: AlertRecord[]): number | null {
+  return percentile(
+    records.filter((r) => !r.mine && r.ackAt && r.deliveredAt).map((r) => Math.max(0, r.ackAt! - r.deliveredAt!)),
+    50,
+  );
 }
 
 export function toCsv(records: AlertRecord[]): string {

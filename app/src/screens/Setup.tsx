@@ -1,30 +1,32 @@
 /**
- * First run. Three short steps, one decision per screen:
- * 1. Who will use this device (this picks the whole interface).
- * 2. Connect the household (new code, join with a code, or try the demo).
- * 3. Name and a role-specific check (switch test, alarm unlock).
+ * First run: one decision per screen.
+ * 1. Who is this device for? Tapping a tile picks the whole interface and moves on.
+ * 2. Connect the home: start new, join with a code, or look around in the demo.
+ * 3. A name, and for the bedside: which switch, tested live.
+ * 4. Invite caregivers: the code as a QR that also works with the free ntfy app.
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useApp } from '../app-context';
 import { formatTopic, newHouseholdTopic, parseHouseholdCode } from '../core/ids';
 import { DEFAULT_SERVER } from '../core/store';
 import type { InputMode, Role } from '../core/types';
-import { DEMO_TOPIC, demoSettings } from '../demo';
+import { demoSettings } from '../demo';
 import { LANGUAGES, setLanguage, t, type Language } from '../i18n';
-import { askNotificationPermission } from '../platform/device';
-import { unlockAudio } from '../platform/sound';
+import { askNotificationPermission, cannotSend } from '../platform/device';
+import { chime, unlockAudio } from '../platform/sound';
 import { Icon, Logo, type IconName } from '../ui/icons';
-import { Pills } from '../ui/kit';
+import { IconButton, Pills } from '../ui/kit';
 import { Qr } from '../ui/Qr';
+import { Lens, useScene } from '../ui/SceneView';
+import { scene } from '../ui/scene';
 
-const ROLES: { role: Role; icon: IconName }[] = [
-  { role: 'call', icon: 'bell' },
+const ROLES: { role: Role; icon: IconName; wide?: boolean }[] = [
+  { role: 'call', icon: 'bell', wide: true },
   { role: 'sound', icon: 'ear' },
   { role: 'caregiver', icon: 'heart' },
   { role: 'night', icon: 'moon' },
   { role: 'relay', icon: 'radio' },
 ];
-
 const MODES: InputMode[] = ['direct', 'scan', 'step', 'dwell', 'touch'];
 
 export function Setup() {
@@ -33,93 +35,116 @@ export function Setup() {
   const [role, setRole] = useState<Role>(settings.role);
   const [code, setCode] = useState('');
   const [codeError, setCodeError] = useState(false);
-  const [joined, setJoined] = useState<{ server: string; topic: string } | null>(null);
+  const [home, setHome] = useState<{ server: string; topic: string; isNew: boolean } | null>(null);
   const [name, setName] = useState('');
   const [mode, setMode] = useState<InputMode>(settings.input.mode);
   const [testedKey, setTestedKey] = useState<string | null>(null);
+
+  useScene(step === 0 ? { glow: 0.95, spin: 0.14 } : { glow: 0.55, spin: 0.08, x: 0.95, y: 0.02, radius: 200 });
 
   const setLang = (l: Language) => {
     setLanguage(l);
     update({ language: l });
   };
-
-  const createHousehold = () => {
-    setJoined({ server: DEFAULT_SERVER, topic: newHouseholdTopic() });
-    setStep(2);
+  const next = (n: number) => {
+    setStep(n);
+    window.scrollTo(0, 0);
   };
-  const joinHousehold = () => {
+  const join = () => {
     const parsed = parseHouseholdCode(code, DEFAULT_SERVER);
-    if (!parsed) {
-      setCodeError(true);
-      return;
-    }
-    setJoined(parsed);
-    setStep(2);
+    if (!parsed) return setCodeError(true);
+    setHome({ ...parsed, isNew: false });
+    next(2);
   };
   const tryDemo = () => update((s) => ({ ...demoSettings(role, s), deviceId: s.deviceId, language: s.language }));
 
   const finish = async () => {
-    if (role === 'caregiver') {
-      await unlockAudio();
-      void askNotificationPermission();
-    }
+    await unlockAudio();
+    if (role === 'caregiver') void askNotificationPermission();
     update((s) => ({
       ...s,
       role,
       setupDone: true,
-      server: joined?.server ?? s.server,
-      topic: joined?.topic ?? s.topic,
+      server: home?.server ?? s.server,
+      topic: home?.topic ?? s.topic,
       deviceName: name.trim() || t(`role.${role}.short`),
-      input: { ...s.input, mode: role === 'call' ? mode : 'touch' },
+      input: { ...s.input, mode },
     }));
   };
+  const steps = home && !home.isNew ? 3 : 4;
+
+  if (step === 0)
+    return (
+      <main className="shell" aria-label={t('appName')}>
+        <header className="topbar">
+          <div className="brand">
+            <Logo size={38} />
+            <span className="brand-name">{t('appName')}</span>
+          </div>
+          <Pills label={t('setup.language')} value={settings.language} onChange={setLang} options={LANGUAGES.map((l) => ({ value: l.code, label: l.name }))} />
+        </header>
+        <section className="hero">
+          <Lens className="hero-lens" />
+          <h1 className="display">{t('setup.welcome')}</h1>
+          <p className="body muted" style={{ maxWidth: '26em' }}>
+            {t('setup.welcomeSub')}
+          </p>
+        </section>
+        <h2 className="eyebrow">{t('setup.who')}</h2>
+        <section className="bento">
+          {ROLES.map((r) => (
+            <button
+              key={r.role}
+              className={`tile ${r.wide ? 'wide-tile' : ''}`}
+              onClick={() => {
+                scene.kick(0.6);
+                setRole(r.role);
+                next(1);
+              }}
+            >
+              <span className={`disc ${r.wide ? 'fire' : ''}`}>
+                <Icon name={r.icon} />
+              </span>
+              <span className="stack" style={{ gap: 5 }}>
+                <span>{t(`role.${r.role}`)}</span>
+                <span className="label">{t(`role.${r.role}.who`)}</span>
+              </span>
+            </button>
+          ))}
+        </section>
+      </main>
+    );
 
   return (
-    <main className="shell" aria-label={t('appName')}>
+    <main className="shell narrow" key={step} aria-label={t('appName')}>
       <header className="topbar">
-        <div className="brand">
-          <Logo size={34} />
-          <span>{t('appName')}</span>
-        </div>
-        <Pills label={t('setup.language')} value={settings.language} onChange={setLang} options={LANGUAGES.map((l) => ({ value: l.code, label: l.name }))} />
+        <IconButton icon="back" label={t('common.back')} onClick={() => next(step - 1)} />
+        <span className="subtitle">{t(`role.${role}`)}</span>
+        <span style={{ width: 56 }} />
       </header>
-
-      {step === 0 && (
-        <>
-          <section className="stack" style={{ gap: 12, marginTop: 12 }}>
-            <span className="eyebrow">{t('tagline')}</span>
-            <h1 className="display">{t('setup.welcome')}</h1>
-            <p className="body muted">{t('setup.welcomeSub')}</p>
-          </section>
-          <section className="stack" aria-label={t('setup.who')}>
-            <h2 className="subtitle">{t('setup.who')}</h2>
-            {ROLES.map((r) => (
-              <button key={r.role} className="role-card" aria-pressed={role === r.role} onClick={() => setRole(r.role)}>
-                <span className="icon-wrap">
-                  <Icon name={r.icon} />
-                </span>
-                <span className="stack" style={{ gap: 4 }}>
-                  <span className="subtitle">{t(`role.${r.role}`)}</span>
-                  <span className="label">{t(`role.${r.role}.who`)}</span>
-                </span>
-              </button>
-            ))}
-          </section>
-          <button className="btn primary xl block" onClick={() => setStep(1)}>
-            {t('common.next')} <Icon name="arrow" />
-          </button>
-        </>
-      )}
+      <div className="progress" role="img" aria-label={`${step + 1} / ${steps}`}>
+        {Array.from({ length: steps }, (_, i) => (
+          <i key={i} className={i <= step ? 'on' : ''} />
+        ))}
+      </div>
 
       {step === 1 && (
         <>
-          <section className="stack" style={{ gap: 10 }}>
-            <span className="eyebrow">{t(`role.${role}`)}</span>
-            <h1 className="title">{t('setup.household')}</h1>
-            <p className="body muted">{t('setup.householdSub')}</p>
-          </section>
-          <button className="btn primary xl block" onClick={createHousehold}>
-            <Icon name="plus" /> {t('setup.create')}
+          <Head title={t('setup.household')} sub={t('setup.householdSub')} />
+          {cannotSend(DEFAULT_SERVER) && (
+            <div className="card lit stack" role="note" style={{ gap: 6 }}>
+              <span className="subtitle">{t('setup.browser')}</span>
+              <span className="label">{t('setup.browserSub')}</span>
+            </div>
+          )}
+          <button
+            className="btn primary xl block"
+            onClick={() => {
+              setHome({ server: DEFAULT_SERVER, topic: newHouseholdTopic(), isNew: true });
+              next(2);
+            }}
+          >
+            {t('setup.create')} <Icon name="arrow" />
           </button>
           <div className="card stack">
             <label className="field">
@@ -130,6 +155,9 @@ export function Setup() {
                 placeholder={t('setup.codePlaceholder')}
                 autoCapitalize="none"
                 autoCorrect="off"
+                spellCheck={false}
+                aria-invalid={codeError}
+                onKeyDown={(e) => e.key === 'Enter' && join()}
                 onChange={(e) => {
                   setCode(e.target.value);
                   setCodeError(false);
@@ -137,77 +165,103 @@ export function Setup() {
               />
             </label>
             {codeError && (
-              <span className="label" role="alert" style={{ color: 'var(--orange-soft)' }}>
+              <span role="alert" style={{ color: 'var(--orange-soft)' }}>
                 {t('setup.codeInvalid')}
               </span>
             )}
-            <button className="btn block" onClick={joinHousehold} disabled={!code.trim()}>
-              {t('setup.join')}
+            <button className="btn block" onClick={join} disabled={!code.trim()}>
+              {t('setup.joinGo')}
             </button>
           </div>
-          <div className="card stack">
-            <span className="subtitle">{t('setup.demo')}</span>
-            <span className="label">{t('setup.demoSub')}</span>
-            <button className="btn light block" onClick={tryDemo}>
-              <Icon name="play" /> {t('setup.demo')}
-            </button>
-          </div>
-          <button className="btn ghost" onClick={() => setStep(0)}>
-            <Icon name="back" /> {t('common.back')}
+          <button className="card row" style={{ border: 0, cursor: 'pointer', textAlign: 'left' }} onClick={tryDemo}>
+            <span className="disc fire">
+              <Icon name="play" />
+            </span>
+            <span className="grow">
+              <span className="subtitle">{t('setup.demo')}</span>
+              <span className="label" style={{ display: 'block' }}>
+                {t('setup.demoSub')}
+              </span>
+            </span>
           </button>
         </>
       )}
 
-      {step === 2 && joined && (
+      {step === 2 && home && (
         <>
-          <section className="stack" style={{ gap: 10 }}>
-            <span className="eyebrow">{t(`role.${role}`)}</span>
-            <h1 className="title">{t('settings.code')}</h1>
-          </section>
-          {joined.topic !== DEMO_TOPIC && (
-            <div className="card stack" style={{ alignItems: 'flex-start' }}>
-              <span className="code">{formatTopic(joined.topic)}</span>
-              <Qr text={`${joined.server}/${joined.topic}`} label={t('settings.code')} />
-              <span className="label">{t('setup.ntfyApp')}</span>
-            </div>
-          )}
-          <label className="field">
-            <span className="subtitle">{t(role === 'call' ? 'setup.name.call' : role === 'caregiver' ? 'setup.name.caregiver' : 'setup.name')}</span>
-            <input className="input" value={name} placeholder={t('setup.namePlaceholder')} onChange={(e) => setName(e.target.value)} />
-          </label>
-
+          <Head title={t(role === 'call' ? 'setup.name.call' : role === 'caregiver' ? 'setup.name.caregiver' : 'setup.name')} sub={t(`setup.nameWhy.${role === 'call' || role === 'caregiver' ? role : 'other'}`)} />
+          <input className="input" style={{ minHeight: 68, fontSize: '1.4rem' }} autoFocus value={name} placeholder={t(role === 'call' || role === 'caregiver' ? 'setup.namePlaceholder' : 'setup.roomPlaceholder')} onChange={(e) => setName(e.target.value)} aria-label={t('setup.name')} />
           {role === 'call' && (
-            <div className="card stack">
-              <span className="subtitle">{t('setup.inputMode')}</span>
-              <div className="list">
+            <>
+              <h2 className="eyebrow" style={{ marginTop: 12 }}>
+                {t('setup.inputMode')}
+              </h2>
+              <div className="stack" style={{ gap: 8 }}>
                 {MODES.map((m) => (
-                  <button key={m} className="role-card" style={{ minHeight: 64, marginBottom: 8 }} aria-pressed={mode === m} onClick={() => setMode(m)}>
-                    <span>{t(`setup.mode.${m}`)}</span>
+                  <button key={m} className="choice" aria-pressed={mode === m} onClick={() => setMode(m)}>
+                    {t(`setup.mode.${m}`)}
                   </button>
                 ))}
               </div>
-              <div
-                className="card tight row spread"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  e.preventDefault();
-                  setTestedKey(e.key === ' ' ? 'Space' : e.key);
-                }}
-              >
-                <span className="label">{testedKey ? t('setup.switchWorks', { key: testedKey }) : t('setup.testSwitch')}</span>
-                {testedKey && <Icon name="check" />}
-              </div>
-            </div>
+              {mode !== 'touch' && mode !== 'dwell' && (
+                <div
+                  className={`card row ${testedKey ? 'lit' : ''}`}
+                  tabIndex={0}
+                  role="button"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Tab') return;
+                    e.preventDefault();
+                    setTestedKey(e.key === ' ' ? 'Space' : e.key);
+                    scene.kick(0.8);
+                    chime('sent');
+                  }}
+                  onClick={() => {
+                    setTestedKey(t('setup.click'));
+                    scene.kick(0.8);
+                    chime('sent');
+                  }}
+                >
+                  <span className={`disc ${testedKey ? 'fire' : ''}`}>
+                    <Icon name={testedKey ? 'check' : 'bell'} />
+                  </span>
+                  <span className="grow strong">{testedKey ? t('setup.switchWorks', { key: testedKey }) : t('setup.testSwitch')}</span>
+                </div>
+              )}
+            </>
           )}
-
-          <button className="btn primary xl block" onClick={() => void finish()}>
-            {t('setup.finish')} <Icon name="arrow" />
+          <button className="btn primary xl block push" onClick={() => (home.isNew ? next(3) : void finish())}>
+            {home.isNew ? t('common.next') : t('setup.finish')} <Icon name="arrow" />
           </button>
-          <button className="btn ghost" onClick={() => setStep(1)}>
-            <Icon name="back" /> {t('common.back')}
+        </>
+      )}
+
+      {step === 3 && home && (
+        <>
+          <Head title={t('setup.invite')} sub={t('setup.ntfyApp')} />
+          <div className="card xl stack" style={{ alignItems: 'center', gap: 20 }}>
+            <Qr text={`${home.server}/${home.topic}`} label={t('settings.code')} />
+            <span className="code" style={{ textAlign: 'center' }}>
+              {formatTopic(home.topic)}
+            </span>
+            <button className="chip" onClick={() => void navigator.clipboard?.writeText(formatTopic(home.topic)).then(() => chime('tap'))}>
+              {t('setup.copy')}
+            </button>
+          </div>
+          <p className="label">{t('setup.inviteApp')}</p>
+          <button className="btn primary xl block push" onClick={() => void finish()}>
+            {t('setup.finish')} <Icon name="arrow" />
           </button>
         </>
       )}
     </main>
+  );
+}
+
+function Head({ title, sub }: { title: string; sub: ReactNode }) {
+  return (
+    <section className="stack" style={{ gap: 12, padding: '26px 0 8px' }}>
+      <h1 className="display">{title}</h1>
+      <p className="body muted">{sub}</p>
+    </section>
   );
 }

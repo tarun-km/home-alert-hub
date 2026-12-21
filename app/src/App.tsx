@@ -1,5 +1,5 @@
 import { AppProvider, useApp } from './app-context';
-import { Backdrop } from './ui/kit';
+import { SceneCanvas } from './ui/SceneView';
 import { Setup } from './screens/Setup';
 import { SettingsScreen } from './screens/Settings';
 import { MetricsScreen } from './screens/Metrics';
@@ -8,6 +8,12 @@ import { SoundRole } from './roles/SoundRole';
 import { CaregiverRole } from './roles/CaregiverRole';
 import { NightRole } from './roles/NightRole';
 import { RelayRole } from './roles/RelayRole';
+
+function Light() {
+  const { settings } = useApp();
+  const system = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return <SceneCanvas still={settings.a11y.reduceMotion || system} />;
+}
 
 function Router() {
   const { settings, screen } = useApp();
@@ -31,7 +37,7 @@ function Router() {
 export default function App() {
   return (
     <AppProvider>
-      <Backdrop />
+      <Light />
       <Router />
     </AppProvider>
   );

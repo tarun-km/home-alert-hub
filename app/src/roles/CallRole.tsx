@@ -4,7 +4,9 @@
  * - One switch press must be enough to call for help. Nothing else is required.
  * - The person always sees (and hears) what happened: sent, seen by whom, who is coming.
  * - A switch can never open settings; those are for the caregiver, by touch.
- * - Big targets, high contrast, readable from a pillow at arm's length in a dark room.
+ * - The light says it without words: ember = ready, sweeping beam = calling, a bright room = coming.
+ * - After a quiet minute the screen goes almost dark, so it can stay on all night. The first press
+ *   still calls for help: resting changes the light, never the behaviour.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../app-context';
@@ -14,11 +16,14 @@ import { labelFor, t } from '../i18n';
 import { speak } from '../platform/device';
 import { chime } from '../platform/sound';
 import { Icon } from '../ui/icons';
-import { IconButton, LinkStatus, Rings, Ring, StepStrip, TopBar, clockText, useTick } from '../ui/kit';
+import { Avatar, IconButton, LinkStatus, Ring, StepStrip, TopBar, clockText, useTick } from '../ui/kit';
+import { Lens, useScene } from '../ui/SceneView';
+import { scene } from '../ui/scene';
 import { useSwitchInput } from '../ui/useSwitchInput';
-import { smsAvailable } from '../platform/device';
+import { cannotSend, smsAvailable } from '../platform/device';
 
 const SHOW_AFTER_ACK_MS = 90_000;
+const REST_AFTER_MS = 60_000;
 
 export function CallRole() {
   const { settings, hub, link, demo, go, shot } = useApp();
@@ -63,7 +68,12 @@ export function CallRole() {
     chime('sent');
   };
 
-  const pick = (id: string) => {
+  const restingRef = useRef(false);
+
+  const pick = (chosen: string) => {
+    scene.kick();
+    // At rest the choices are invisible, so a press can only mean one thing.
+    const id = restingRef.current ? 'call' : chosen;
     if (countdown) {
       setCountdown(null); // a press during the countdown stops it
       return;
@@ -126,84 +136,106 @@ export function CallRole() {
     }
   }, [hub, shot]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Rest after a quiet minute. Any key, touch or pointer movement brings the light back.
+  const lastActivity = useRef(Date.now());
+  useEffect(() => {
+    const wake = () => (lastActivity.current = Date.now());
+    const events = ['keydown', 'pointerdown', 'pointermove'] as const;
+    events.forEach((e) => window.addEventListener(e, wake));
+    return () => events.forEach((e) => window.removeEventListener(e, wake));
+  }, []);
+  const resting = !showActive && !countdown && (shot === 'rest' || now - lastActivity.current > REST_AFTER_MS);
+
+  restingRef.current = resting;
+
+  const acked = showActive && active?.status === 'acked';
+  useScene(
+    acked
+      ? { flood: 1, glow: 1.1, spin: 0.25 }
+      : showActive
+        ? { glow: 1.05, sweep: 1, spin: 1.9 }
+        : resting
+          ? { glow: 0.3, dim: 0.72, spin: 0.05 }
+          : { glow: 0.86, spin: 0.16 },
+  );
+
   const online = hub?.caregiversOnline() ?? [];
-  const focusCls = (id: string) => (input.focused === id && mode !== 'touch' ? 'scan-focus' : '');
+  const focusCls = (id: string) => (input.focused === id && mode !== 'touch' && !resting ? 'scan-focus' : '');
   const clickable = mode === 'touch' || mode === 'step' || mode === 'dwell';
   const onClick = (id: string) => (clickable ? () => pick(id) : undefined);
 
+  if (showActive && active) return <ActiveCall record={active} now={now} focused={input.focused} mode={mode} onPick={pick} carers={online.map((d) => d.from)} />;
+
   return (
-    <main className="shell" aria-label={t('role.call.short')}>
-      <TopBar
-        eyebrow={t('call.eyebrow')}
-        right={
-          <>
-            <IconButton icon="chart" label={t('common.metrics')} onClick={() => go('metrics')} />
-            <IconButton icon="settings" label={t('common.settings')} onClick={() => go('settings')} />
-          </>
-        }
-      />
-      <div className="row spread wrap">
-        <LinkStatus state={link} demo={demo} smsReady={settings.smsNumbers.length > 0 && smsAvailable()} />
-        <span className="label">
-          {online.length ? t('call.caregiversOnline', { n: online.length }) : t('call.noCaregivers')}
-        </span>
+    <main className={`shell ${resting ? 'resting' : ''}`} aria-label={t('role.call.short')}>
+      <div className="fades">
+        <TopBar
+          title={settings.deviceName || t('call.eyebrow')}
+          status={<LinkStatus state={link} demo={demo} blocked={cannotSend(settings.server)} smsReady={settings.smsNumbers.length > 0 && smsAvailable()} />}
+          right={<IconButton icon="settings" label={t('common.settings')} onClick={() => go('settings')} />}
+        />
       </div>
 
-      {countdown && (
-        <div className="card xl" role="alert" style={{ textAlign: 'center' }}>
-          <div className="huge-num num orange">{Math.max(0, Math.ceil((countdown.until - now) / 1000))}</div>
-          <p className="subtitle">{t('call.confirm', { n: Math.max(0, Math.ceil((countdown.until - now) / 1000)) })}</p>
+      {countdown ? (
+        <section className="stack center" role="alert" style={{ flex: 1, justifyContent: 'center', gap: 26 }}>
+          <Lens className="call-lens">
+            <span className="huge-num num">{Math.max(0, Math.ceil((countdown.until - now) / 1000))}</span>
+          </Lens>
+          <p className="title">{t('call.confirm', { n: Math.max(0, Math.ceil((countdown.until - now) / 1000)) })}</p>
+        </section>
+      ) : (
+        <div className="cols mid">
+          <section className="stack center" style={{ gap: 20 }}>
+            <button className={`call-target ${focusCls('call')}`} data-scan-id="call" onClick={onClick('call')} aria-label={t('call.button')}>
+              <Lens className="call-lens">
+                <Ring progress={Math.max(input.holdProgress, input.focused === 'call' ? input.dwellProgress : 0)} />
+                <Icon name="bell" />
+              </Lens>
+              <span className="fades stack center" style={{ gap: 8 }}>
+                <span className="call-title">{t('call.button')}</span>
+                <span className="label" style={{ fontSize: '1.05rem' }}>
+                  {t(`call.hint.${mode}`)}
+                </span>
+              </span>
+            </button>
+            <div className="row fades" style={{ minHeight: 46 }}>
+              {online.length > 0 && (
+                <span className="avatars">
+                  {online.slice(0, 4).map((d) => (
+                    <Avatar key={d.deviceId} name={d.from} />
+                  ))}
+                </span>
+              )}
+              <span className="label">{online.length ? t('call.willReach', { names: joinNames(online.map((d) => d.from)) }) : t('call.noCaregivers')}</span>
+            </div>
+          </section>
+
+          {showNeeds ? (
+            <section className="needs fades" aria-label={t('call.needs')}>
+              {needs.map((n) => (
+                <button key={n.code} className={`tile ${n.urgency === 'urgent' ? 'urgent' : ''} ${focusCls(n.code)}`} data-scan-id={n.code} onClick={onClick(n.code)}>
+                  <Icon name={n.icon} />
+                  <span>{t(`need.${n.code}`)}</span>
+                  {input.focused === n.code && input.dwellProgress > 0 && (
+                    <span style={{ position: 'absolute', left: 14, right: 14, bottom: 6, height: 4, borderRadius: 2, background: 'var(--white)', transformOrigin: 'left', transform: `scaleX(${input.dwellProgress})` }} />
+                  )}
+                </button>
+              ))}
+            </section>
+          ) : (
+            input.lastKey && (
+              <span className="label center fades" style={{ alignSelf: 'center' }}>
+                {t('setup.switchWorks', { key: input.lastKey })}
+              </span>
+            )
+          )}
         </div>
       )}
-
-      {!showActive && !countdown && (
-        <>
-          <div className="call-wrap">
-            <Rings />
-            <button
-              className={`call-btn ${settings.a11y.reduceMotion ? '' : 'pulse'} ${focusCls('call')}`}
-              data-scan-id="call"
-              onClick={onClick('call')}
-              aria-label={t('call.button')}
-            >
-              <Ring progress={Math.max(input.holdProgress, input.focused === 'call' ? input.dwellProgress : 0)} />
-              <Icon name="bell" />
-              <span>{t('call.button')}</span>
-              <small>{t(`call.hint.${mode}`)}</small>
-            </button>
-          </div>
-
-          {showNeeds && (
-            <section className="stack" aria-label={t('call.needs')}>
-              <span className="eyebrow">{t('call.needs')}</span>
-              <div className="needs">
-                {needs.map((n) => (
-                  <button
-                    key={n.code}
-                    className={`need ${n.urgency === 'urgent' ? 'urgent' : ''} ${focusCls(n.code)}`}
-                    data-scan-id={n.code}
-                    onClick={onClick(n.code)}
-                    style={{ position: 'relative' }}
-                  >
-                    <Ring progress={input.focused === n.code ? input.dwellProgress : 0} />
-                    <Icon name={n.icon} />
-                    <span>{t(`need.${n.code}`)}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {mode === 'direct' && (
-            <div className="card tight row spread">
-              <span className="label">{t('call.hint.direct')}</span>
-              {input.lastKey && <span className="badge">{input.lastKey}</span>}
-            </div>
-          )}
-        </>
+      {resting && (
+        <div className="rest-clock num" aria-hidden="true">
+          {new Date(now).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(/ .*/, '')}
+        </div>
       )}
-
-      {showActive && active && <ActiveCall record={active} now={now} focused={input.focused} mode={mode} onPick={pick} />}
     </main>
   );
 }
@@ -213,94 +245,88 @@ function displayName(by: string | undefined): string {
   return by;
 }
 
+function joinNames(names: string[]): string {
+  const unique = [...new Set(names)];
+  return unique.length > 2 ? `${unique.slice(0, 2).join(', ')} +${unique.length - 2}` : unique.join(' + ');
+}
+
+/**
+ * The person has called. One headline, one clock, one strip. When someone answers, the whole
+ * screen fills with light: that is the message, even for someone who cannot read it.
+ */
 function ActiveCall({
   record,
   now,
   focused,
   mode,
   onPick,
+  carers,
 }: {
   record: AlertRecord;
   now: number;
   focused: string | null;
   mode: string;
   onPick: (id: string) => void;
+  carers: string[];
 }) {
   const acked = record.status === 'acked';
   const seen = record.deliveredTo.length > 0;
   const step = acked ? 3 : seen ? 2 : record.status === 'sent' ? 1 : 0;
   const elapsed = (acked && record.ackAt ? record.ackAt : now) - record.raisedAt;
-  const what = labelFor(record.event);
+  const failed = !acked && (record.status === 'failed' || !!record.error);
   const focusCls = (id: string) => (focused === id && mode !== 'touch' ? 'scan-focus' : '');
-  // Switch presses never reach these buttons in direct/scan mode (the whole screen is the switch);
-  // the onClick is for a caregiver using touch.
+  // In direct and scan modes the whole screen is the switch, so these buttons are left to a
+  // caregiver's finger.
   const noscan = mode === 'direct' || mode === 'scan' ? { 'data-noscan': true } : {};
+  const headline = acked
+    ? t('call.coming', { name: displayName(record.ackBy) })
+    : failed
+      ? t('call.failed')
+      : seen
+        ? t('call.delivered', { name: record.deliveredTo[0] })
+        : t('call.sendingTo', { names: carers.length ? joinNames(carers) : t('call.someone') });
+  const detail = acked
+    ? t('call.answeredIn', { time: clockText(elapsed) })
+    : record.passedBy?.length
+      ? t('call.passed', { name: record.passedBy[record.passedBy.length - 1] })
+      : record.steps > 1
+        ? t('call.escalating')
+        : t('call.waiting');
 
   return (
-    <section className="stack" style={{ gap: 18 }} aria-live="assertive">
-      <div className={`card xl stack ${acked ? '' : ''}`} style={{ gap: 18, borderColor: acked ? 'var(--orange)' : undefined }}>
-        <div className="card-row">
-          <div className="stack" style={{ gap: 6 }}>
-            <span className="label">{what}</span>
-            <h1 className="display">
-              {acked
-                ? t('call.coming', { name: displayName(record.ackBy) })
-                : seen
-                  ? t('call.delivered', { name: record.deliveredTo[0] })
-                  : t('call.sending')}
-            </h1>
-          </div>
-          {acked ? (
-            <span className="orange" style={{ display: 'grid', placeItems: 'center' }}>
-              <Icon name="check" className="icon" />
-            </span>
-          ) : null}
-        </div>
-
-        <StepStrip step={step} />
-        <div className="legend">
-          <span>
-            <span className={`dot ${step >= 1 ? '' : 'info'}`} />
-            {t('call.step.sent')}
-          </span>
-          <span>
-            <span className={`dot ${step >= 2 ? '' : 'info'}`} />
-            {t('call.step.seen')}
-          </span>
-          <span>
-            <span className={`dot ${step >= 3 ? 'orange' : 'info'}`} />
-            {t('call.step.coming')}
-          </span>
-        </div>
-
-        <div className="card-row" style={{ alignItems: 'flex-end' }}>
-          <div className="huge-num num">{clockText(elapsed)}</div>
-          <div className="label" style={{ textAlign: 'right', maxWidth: '55%' }}>
-            {acked
-              ? ''
-              : record.status === 'failed' || record.error
-                ? t('call.failed')
-                : record.steps > 1
-                  ? t('call.escalating')
-                  : t('call.waiting')}
-          </div>
-        </div>
+    <main className={`full ${acked ? 'on-light' : ''}`} aria-live="assertive">
+      <div className="row spread">
+        <span className="eyebrow">{labelFor(record.event)}</span>
+        {!acked && <span className="title num">{clockText(elapsed)}</span>}
       </div>
-
-      {acked ? (
-        <button className={`btn light xl block ${focusCls('ok')}`} data-scan-id="ok" onClick={() => onPick('ok')} {...noscan}>
-          <Icon name="check" /> {t('call.ok')}
-        </button>
-      ) : (
-        <div className="grid-2">
-          <button className={`btn primary xl ${focusCls('again')}`} data-scan-id="again" onClick={() => onPick('again')} {...noscan}>
-            <Icon name="bell" /> {t('call.again')}
-          </button>
-          <button className={`btn xl ${focusCls('cancel')}`} data-scan-id="cancel" onClick={() => onPick('cancel')} {...noscan}>
-            {t('call.cancel')}
-          </button>
+      <Lens className="call-lens" style={{ margin: '3vh auto 0', width: 'min(54vw, 32vh, 340px)' }}>
+        <Icon name={acked ? 'check' : 'bell'} />
+      </Lens>
+      <div className="push stack" style={{ gap: 26 }}>
+        <div className="stack">
+          <h1 className="mega" style={acked ? undefined : { fontSize: 'clamp(2.7rem, 13vw, 4.6rem)' }}>
+            {headline}
+          </h1>
+          <p className="subtitle" style={{ fontWeight: 500 }}>
+            {detail}
+          </p>
         </div>
-      )}
-    </section>
+        <StepStrip step={step} />
+        {acked ? (
+          <button className={`btn dark xl block ${focusCls('ok')}`} data-scan-id="ok" onClick={() => onPick('ok')} {...noscan}>
+            <Icon name="check" /> {t('call.ok')}
+          </button>
+        ) : (
+          <div className="grid-2">
+            <button className={`btn primary xl ${focusCls('again')}`} data-scan-id="again" onClick={() => onPick('again')} {...noscan}>
+              {t('call.again')}
+            </button>
+            <button className={`btn xl ${focusCls('cancel')}`} data-scan-id="cancel" onClick={() => onPick('cancel')} {...noscan}>
+              {t('call.cancel')}
+            </button>
+          </div>
+        )}
+      </div>
+    </main>
   );
 }

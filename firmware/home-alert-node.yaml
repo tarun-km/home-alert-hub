@@ -6,7 +6,8 @@
 #
 # Inputs: two switch jacks (any normally-open switch: button, sip-puff, head switch, buddy
 # button), a door or bed-exit reed sensor for night watch, and a self-test button.
-# Health: heartbeat every 5 minutes, power-cut and low-battery alerts, so a dead node is noticed.
+# Health: heartbeat every 30 minutes, power-cut and low-battery alerts, so a dead node is noticed.
+# (ntfy.sh allows 250 messages a day per home, so health signals are kept rare on purpose.)
 #
 # Flash:  esphome run home-alert-node.yaml   (copy secrets.yaml.example to secrets.yaml first)
 # Wiring: see firmware/README.md. Not yet tested on hardware: validate before relying on it.
@@ -312,7 +313,7 @@ script:
           condition:
             lambda: 'return !id(acked) && (millis() - id(alert_started)) < ${watch_for_ms};'
           then:
-            - delay: 4s
+            - delay: 6s
             - http_request.get:
                 url: "${ntfy_server}/${ntfy_topic}-ctl/raw?poll=1&since=10m"
                 capture_response: true
@@ -360,7 +361,7 @@ script:
             return hah::heartbeat("${node_id}", "${person}", ms, isnan(b) ? -1 : (int) b, id(mains).state);
 
 interval:
-  - interval: 5min
+  - interval: 30min
     then:
       - script.execute: send_heartbeat
 

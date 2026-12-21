@@ -40,7 +40,6 @@ export function defaultSettings(): Settings {
     customSounds: [],
     night: { caregiverName: '', message: '', voiceClip: '', from: '21:30', to: '07:00' },
     alarm: { variant: 'ab', volume: 1 },
-    heartbeatMin: 5,
   };
 }
 

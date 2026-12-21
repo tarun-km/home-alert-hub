@@ -1,6 +1,9 @@
 /**
  * Transports carry messages between devices.
  * - NtfyTransport: the real one. ntfy is open source and can be self-hosted.
+ *   Since 16 December 2026 the public ntfy.sh server refuses messages published by web pages
+ *   (https://docs.ntfy.sh/publish/#publishing-from-a-website). Installed apps are welcome, so the
+ *   Windows and Android apps publish from their native side (`HttpSend`), never from the web layer.
  * - LoopbackTransport: in-memory plus BroadcastChannel, for demo mode, screenshots and tests.
  */
 
@@ -37,8 +40,15 @@ export interface IncomingMessage {
 
 export type LinkState = 'connecting' | 'open' | 'offline';
 
+export interface Quota {
+  limit: number;
+  remaining: number;
+}
+
 export interface Transport {
   readonly name: string;
+  /** Messages left today, where the server says so. */
+  quota?(): Promise<Quota | null>;
   publish(options: PublishOptions): Promise<void>;
   subscribe(
     topics: string[],
@@ -48,13 +58,39 @@ export interface Transport {
   ): () => void;
 }
 
+export interface HttpRequest {
+  url: string;
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body?: string;
+}
+export interface HttpResponse {
+  status: number;
+  text: string;
+}
+export type HttpSend = (request: HttpRequest) => Promise<HttpResponse>;
+
+const SEND_TIMEOUT_MS = 8000;
+
+/** Plain web fetch: used in the browser, where only self-hosted servers accept it. */
+export const webSend: HttpSend = async (r) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
+  try {
+    const res = await fetch(r.url, { method: r.method, headers: r.headers, body: r.body, signal: controller.signal });
+    return { status: res.status, text: await res.text() };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 export class NtfyTransport implements Transport {
   readonly name = 'ntfy';
 
   constructor(
     private readonly server: string,
     private readonly token = '',
-    private readonly fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args),
+    private readonly send: HttpSend = webSend,
   ) {}
 
   get baseUrl(): string {
@@ -70,18 +106,22 @@ export class NtfyTransport implements Transport {
     if (o.actions?.length) body.actions = o.actions;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await this.send({ url: this.baseUrl + '/', method: 'POST', headers, body: JSON.stringify(body) });
+    if (res.status === 429) throw new Error('quota');
+    if (res.status < 200 || res.status > 299) throw new Error(`ntfy answered ${res.status}`);
+  }
+
+  async quota(): Promise<Quota | null> {
     try {
-      const res = await this.fetchImpl(this.baseUrl + '/', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`ntfy answered ${res.status}`);
-    } finally {
-      clearTimeout(timer);
+      const headers: Record<string, string> = this.token ? { Authorization: `Bearer ${this.token}` } : {};
+      const res = await this.send({ url: this.baseUrl + '/v1/account', method: 'GET', headers });
+      if (res.status !== 200) return null;
+      const data = JSON.parse(res.text) as { limits?: { messages?: number }; stats?: { messages_remaining?: number } };
+      const limit = data.limits?.messages;
+      const remaining = data.stats?.messages_remaining;
+      return typeof limit === 'number' && typeof remaining === 'number' && limit > 0 ? { limit, remaining } : null;
+    } catch {
+      return null;
     }
   }
 

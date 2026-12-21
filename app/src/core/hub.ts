@@ -6,7 +6,8 @@
 import { Escalation, realTimers, type Timers } from './escalation';
 import { controlTopic, newAlertId } from './ids';
 import { decodeAlertClick, decodeControl, encodeAlertClick, encodeControl, priorityFor } from './protocol';
-import type { IncomingMessage, LinkState, NtfyAction, Transport } from './transport';
+import { RESERVED_FOR_ALERTS, heartbeatMinutes, staleAfterMs } from './budget';
+import type { IncomingMessage, LinkState, NtfyAction, Quota, Transport } from './transport';
 import type { AlertEvent, AlertKind, AlertRecord, Control, DeviceSeen, Settings, Urgency } from './types';
 
 export interface HubPlatform {
@@ -59,11 +60,12 @@ export class AlertHub {
   readonly records = new Map<string, AlertRecord>();
   readonly devices = new Map<string, DeviceSeen>();
   link: LinkState = 'connecting';
+  quota: Quota | null = null;
 
   private listeners = new Set<(e: HubEvent) => void>();
   private escalations = new Map<string, Escalation>();
   private unsubscribe: (() => void) | null = null;
-  private heartbeatHandle: ReturnType<typeof setInterval> | null = null;
+  private heartbeatHandle: ReturnType<typeof setTimeout> | null = null;
   private subscribedAt = 0;
   private pendingReplay: AlertRecord[] = [];
   private sirenOwners = new Set<string>();
@@ -109,15 +111,29 @@ export class AlertHub {
       },
     );
     this.timers.setTimeout(() => this.settleReplay(), REPLAY_SETTLE_MS);
-    void this.sendHeartbeat();
-    const everyMs = Math.max(1, s.heartbeatMin) * 60_000;
-    this.heartbeatHandle = setInterval(() => void this.sendHeartbeat(), everyMs);
+    this.scheduleHeartbeat(0);
+  }
+
+  /** Devices in this home, including this one. */
+  get homeSize(): number {
+    return this.devices.size + 1;
+  }
+
+  get staleMs(): number {
+    return staleAfterMs(this.s.server, this.homeSize);
+  }
+
+  private scheduleHeartbeat(delayMs: number) {
+    this.heartbeatHandle = setTimeout(() => {
+      void this.sendHeartbeat();
+      this.scheduleHeartbeat(heartbeatMinutes(this.s.server, this.homeSize) * 60_000);
+    }, delayMs);
   }
 
   stop(): void {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    if (this.heartbeatHandle) clearInterval(this.heartbeatHandle);
+    if (this.heartbeatHandle) clearTimeout(this.heartbeatHandle);
     this.heartbeatHandle = null;
   }
 
@@ -312,6 +328,16 @@ export class AlertHub {
     this.emit({ type: 'changed' });
   }
 
+  /** Caregiver: "I can't go". The person's device calls the next step at once. */
+  pass(alertId: string): void {
+    const r = this.records.get(alertId);
+    if (!r) return;
+    const me = this.s.deviceName || 'Caregiver';
+    r.passedBy = [...(r.passedBy ?? []), me];
+    void this.sendControl({ type: 'pass', alertId, by: me, at: this.now() });
+    this.emit({ type: 'changed' });
+  }
+
   markFalseAlarm(alertId: string, value = true): void {
     const r = this.records.get(alertId);
     if (!r) return;
@@ -331,6 +357,10 @@ export class AlertHub {
 
   async sendHeartbeat(): Promise<void> {
     const s = this.s;
+    this.quota = (await this.deps.transport.quota?.()) ?? null;
+    this.emit({ type: 'changed' });
+    // Keep the last messages of the day for real calls.
+    if (this.quota && this.quota.remaining < RESERVED_FOR_ALERTS) return;
     const b = await this.deps.platform.battery().catch(() => ({}) as { level?: number; charging?: boolean });
     await this.sendControl({
       type: 'hb',
@@ -430,6 +460,10 @@ export class AlertHub {
         if (wasOpen) this.emit({ type: 'acked', record: r });
         break;
       }
+      case 'pass':
+        if (!r.passedBy?.includes(c.by)) r.passedBy = [...(r.passedBy ?? []), c.by];
+        if (r.mine) this.repeat(r.event.id);
+        break;
       case 'resolved':
         this.finish(r, 'resolved');
         break;
@@ -442,8 +476,9 @@ export class AlertHub {
   }
 
   /** Connected caregivers seen recently, for "who will get my call" on the person's screen. */
-  caregiversOnline(staleMs = 15 * 60_000): DeviceSeen[] {
+  caregiversOnline(): DeviceSeen[] {
     const now = this.now();
+    const staleMs = this.staleMs;
     return [...this.devices.values()].filter((d) => d.role === 'caregiver' && now - d.lastSeen < staleMs);
   }
 }

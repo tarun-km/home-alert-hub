@@ -16,7 +16,7 @@ import {
 import type { SoundEvent, WakeTest } from './core/metrics';
 import type { Settings } from './core/types';
 import { alertText, setLanguage } from './i18n';
-import { battery, sendSms } from './platform/device';
+import { appSend, battery, sendSms } from './platform/device';
 import { setSiren } from './platform/sound';
 import { DEMO_TOPIC, demoSettings, isDemo, startDemoPeers, type DemoPeers } from './demo';
 
@@ -96,7 +96,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const hub = useMemo(() => {
     const s = settingsRef.current;
     if (!s.setupDone || !s.topic) return null;
-    const transport = s.topic === DEMO_TOPIC ? new LoopbackTransport(300) : new NtfyTransport(s.server, s.token);
+    const transport = s.topic === DEMO_TOPIC ? new LoopbackTransport(300) : new NtfyTransport(s.server, s.token, appSend);
     return new AlertHub({
       transport,
       settings: () => settingsRef.current,

@@ -10,13 +10,14 @@ import { isDemo } from '../demo';
 import { LANGUAGES, t } from '../i18n';
 import { smsAvailable } from '../platform/device';
 import { Icon } from '../ui/icons';
-import { IconButton, Pills, ToggleRow } from '../ui/kit';
+import { PageBar, Pills, ToggleRow } from '../ui/kit';
+import { useScene } from '../ui/SceneView';
 import { Qr } from '../ui/Qr';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="card stack">
-      <span className="eyebrow">{title}</span>
+    <section className="card xl stack" style={{ gap: 18 }}>
+      <h2 className="title">{title}</h2>
       {children}
     </section>
   );
@@ -27,7 +28,7 @@ function Slider({ label, value, min, max, step, unit, onChange }: { label: strin
     <label className="field">
       <span className="row spread">
         <span>{label}</span>
-        <span className="num" style={{ fontWeight: 600 }}>
+        <span className="subtitle num">
           {value}
           {unit}
         </span>
@@ -39,6 +40,7 @@ function Slider({ label, value, min, max, step, unit, onChange }: { label: strin
 
 export function SettingsScreen() {
   const { settings, update, go, hub } = useApp();
+  useScene({ glow: 0.5, spin: 0.05, y: 1.15 });
   const [confirmReset, setConfirmReset] = useState(false);
   const [testSent, setTestSent] = useState(false);
   const [codeDraft, setCodeDraft] = useState('');
@@ -64,17 +66,20 @@ export function SettingsScreen() {
   };
 
   return (
-    <main className="shell" aria-label={t('settings.title')}>
-      <header className="topbar">
-        <IconButton icon="back" label={t('common.back')} onClick={() => go('home')} />
-        <h1 className="subtitle">{t('settings.title')}</h1>
-        <span style={{ width: 56 }} />
-      </header>
+    <main className="shell narrow" aria-label={t('settings.title')}>
+      <PageBar title={t('settings.title')} onBack={() => go('home')} />
+      <button className="card row" style={{ border: 0, cursor: 'pointer', textAlign: 'left' }} onClick={() => go('metrics')}>
+        <span className="disc fire">
+          <Icon name="chart" />
+        </span>
+        <span className="subtitle grow">{t('metrics.title')}</span>
+        <Icon name="arrow" />
+      </button>
 
       <Section title={t('settings.role')}>
         <div className="grid-2" role="group" aria-label={t('settings.role')}>
           {(['call', 'sound', 'caregiver', 'night', 'relay'] as Role[]).map((r) => (
-            <button key={r} className="role-card" style={{ minHeight: 60, padding: 14 }} aria-pressed={settings.role === r} onClick={() => update({ role: r })}>
+            <button key={r} className="choice" aria-pressed={settings.role === r} onClick={() => update({ role: r })}>
               {t(`role.${r}.short`)}
             </button>
           ))}
@@ -83,17 +88,17 @@ export function SettingsScreen() {
           <span className="label">{t('settings.name')}</span>
           <input className="input" value={settings.deviceName} onChange={(e) => update({ deviceName: e.target.value })} />
         </label>
-        <label className="field">
+        <div className="field">
           <span className="label">{t('settings.language')}</span>
           <Pills label={t('settings.language')} value={settings.language} onChange={(language) => update({ language })} options={LANGUAGES.map((l) => ({ value: l.code, label: l.name }))} />
-        </label>
+        </div>
       </Section>
 
       <Section title={t('settings.a11y')}>
-        <label className="field">
+        <div className="field">
           <span>{t('settings.textSize')}</span>
           <Pills label={t('settings.textSize')} value={a.textScale} onChange={(textScale) => setA({ textScale })} options={[1, 1.25, 1.5, 2].map((v) => ({ value: v, label: `${Math.round(v * 100)}%` }))} />
-        </label>
+        </div>
         <div className="list">
           <ToggleRow label={t('settings.contrast')} checked={a.contrast === 'high'} onChange={(v) => setA({ contrast: v ? 'high' : 'standard' })} />
           <ToggleRow label={t('settings.motion')} checked={a.reduceMotion} onChange={(reduceMotion) => setA({ reduceMotion })} />
@@ -107,7 +112,7 @@ export function SettingsScreen() {
         <Section title={t('settings.input')}>
           <div className="stack">
             {(['direct', 'scan', 'step', 'dwell', 'touch'] as InputMode[]).map((m) => (
-              <button key={m} className="role-card" style={{ minHeight: 60 }} aria-pressed={i.mode === m} onClick={() => setI({ mode: m })}>
+              <button key={m} className="choice" aria-pressed={i.mode === m} onClick={() => setI({ mode: m })}>
                 {t(`setup.mode.${m}`)}
               </button>
             ))}
@@ -126,7 +131,6 @@ export function SettingsScreen() {
                   key={n.code}
                   className="chip"
                   aria-pressed={on}
-                  style={on ? { background: 'var(--white)', color: 'var(--black)' } : undefined}
                   onClick={() => update((s) => ({ ...s, needs: on ? s.needs.filter((x) => x !== n.code) : [...s.needs, n.code] }))}
                 >
                   {t(`need.${n.code}`)}
@@ -139,13 +143,14 @@ export function SettingsScreen() {
 
       {settings.role !== 'caregiver' && (
         <Section title={t('settings.escalation')}>
-          <ol className="stack" style={{ margin: 0, paddingLeft: 20 }}>
-            {describeLadder(settings.ladder).map((line) => (
-              <li key={line} className="body">
-                {line}
-              </li>
+          <div className="list">
+            {describeLadder(settings.ladder).map((line, n) => (
+              <div key={line} className="list-item">
+                <span className={`disc ${n ? '' : 'fire'}`}>{n + 1}</span>
+                <span className="grow">{line}</span>
+              </div>
             ))}
-          </ol>
+          </div>
           <label className="field">
             <span>{t('settings.sms')}</span>
             <input
@@ -155,9 +160,7 @@ export function SettingsScreen() {
               placeholder={t('settings.smsPlaceholder')}
               onChange={(e) => update({ smsNumbers: e.target.value.split(/[,;]/).map((x) => x.trim()).filter(Boolean) })}
             />
-            <span className="label">
-              {t('settings.smsHint')} {smsAvailable() ? '' : '(—)'}
-            </span>
+            <span className="label">{smsAvailable() ? t('settings.smsHint') : t('settings.smsNo')}</span>
           </label>
         </Section>
       )}
@@ -166,7 +169,7 @@ export function SettingsScreen() {
         <Section title={t('settings.alarm')}>
           <div className="stack">
             {(['ab', 'A', 'B'] as const).map((v) => (
-              <button key={v} className="role-card" style={{ minHeight: 60 }} aria-pressed={settings.alarm.variant === v} onClick={() => update((s) => ({ ...s, alarm: { ...s.alarm, variant: v } }))}>
+              <button key={v} className="choice" aria-pressed={settings.alarm.variant === v} onClick={() => update((s) => ({ ...s, alarm: { ...s.alarm, variant: v } }))}>
                 {t(`settings.alarm.${v}`)}
               </button>
             ))}
@@ -233,7 +236,7 @@ export function SettingsScreen() {
 
       <Section title={t('settings.about')}>
         <p className="body">{t('settings.disclaimer')}</p>
-        <p className="label">Home Alert Hub 0.1.0 · MIT · github.com/tarun-km/home-alert-hub</p>
+        <p className="label">Home Alert Hub 0.2.0 · MIT · github.com/tarun-km/home-alert-hub</p>
       </Section>
     </main>
   );

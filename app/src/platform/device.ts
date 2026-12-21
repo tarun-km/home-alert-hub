@@ -2,17 +2,20 @@
  * Device features behind one interface. Each call picks the best available path:
  * Android app (Capacitor plugins), Windows app (Electron preload), or plain browser.
  */
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 import { Haptics } from '@capacitor/haptics';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
+import { isPublicServer } from '../core/budget';
+import { webSend, type HttpRequest, type HttpResponse, type HttpSend } from '../core/transport';
 
 interface ElectronBridge {
   electron: true;
   setKeepAwake(on: boolean): void;
   notify(title: string, body: string): void;
   focus(): void;
+  http(request: HttpRequest): Promise<HttpResponse>;
 }
 
 interface SmsPlugin {
@@ -40,6 +43,24 @@ export const platform = {
     return 'web';
   },
 };
+
+/**
+ * Sends a request the way an installed app does: from native code on Android and from the main
+ * process on Windows. In a plain browser it is an ordinary web request.
+ */
+export const appSend: HttpSend = async (r) => {
+  if (platform.native) {
+    const res = await CapacitorHttp.request({ url: r.url, method: r.method, headers: r.headers, data: r.body, responseType: 'text', connectTimeout: 8000, readTimeout: 8000 });
+    return { status: res.status, text: typeof res.data === 'string' ? res.data : JSON.stringify(res.data) };
+  }
+  if (platform.electron) return window.hah!.http(r);
+  return webSend(r);
+};
+
+/** ntfy.sh does not accept messages from web pages, so the browser version needs its own server. */
+export function cannotSend(server: string): boolean {
+  return platform.name === 'web' && isPublicServer(server);
+}
 
 let vibrateTimers: ReturnType<typeof setTimeout>[] = [];
 

@@ -1,21 +1,27 @@
 /**
  * Caregiver. Design rules:
- * - Wake a tired person: loud alarm that keeps going until "On my way", vibration, screen on.
- * - One big answer button; the person in bed is told who is coming.
+ * - Wake a tired person: the alarm keeps going until someone answers, with vibration and light.
+ * - One big answer button. "I can't go" calls the next person at once instead of leaving silence.
  * - Show silent failures: a call button or phone that stopped sending its health signal.
- * - Measure what matters: delivery time, answer time, and night wake tests comparing two alarms.
+ * - Measure what matters on this phone's own clock: how fast calls are answered, and whether the
+ *   alarm really wakes the caregiver (wake tests that compare two alarm sounds).
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../app-context';
-import { compareVariants, nextVariant, staleDevices, summariseAlerts } from '../core/metrics';
-import type { AlarmVariant, AlertRecord, Role } from '../core/types';
+import { answerTime, compareVariants, nextVariant, staleDevices } from '../core/metrics';
+import type { AlarmVariant, AlertRecord, DeviceSeen, Role } from '../core/types';
 import { ago, labelFor, t } from '../i18n';
-import { askNotificationPermission, keepAwake, notify, rearmWakeLockOnVisible, speak, stopVibration, vibrate } from '../platform/device';
-import { audioUnlocked, startAlarm, stopAlarm, unlockAudio } from '../platform/sound';
+import { askNotificationPermission, cannotSend, keepAwake, notify, rearmWakeLockOnVisible, speak, stopVibration, vibrate } from '../platform/device';
+import { audioUnlocked, chime, startAlarm, stopAlarm, unlockAudio } from '../platform/sound';
 import { Icon, type IconName } from '../ui/icons';
-import { IconButton, LinkStatus, Stat, StepStrip, TopBar, clockText, formatMs, formatPct, useTick } from '../ui/kit';
+import { Avatar, Dur, IconButton, LinkStatus, StatCard, StepStrip, TopBar, clockText, useTick } from '../ui/kit';
+import { Lens, useScene } from '../ui/SceneView';
 
 const ROLE_ICON: Record<Role, IconName> = { call: 'bell', sound: 'ear', caregiver: 'heart', night: 'moon', relay: 'radio' };
+/** After "I can't go", this phone stays quiet for a while so others can answer. */
+const PASS_QUIET_MS = 100_000;
+/** A wake test that is not answered in this time counts as "did not wake". */
+const WAKE_GIVE_UP_MS = 3 * 60_000;
 
 export function CaregiverRole() {
   const { settings, hub, link, demo, go, peers, wakeTests, addWakeTest, shot, version } = useApp();
@@ -25,98 +31,108 @@ export function CaregiverRole() {
   const [wakeAt, setWakeAt] = useState('03:00');
   const [wakePlanned, setWakePlanned] = useState<number | null>(null);
   const wakeRun = useRef<{ variant: AlarmVariant; start: number } | null>(null);
+  const passedAt = useRef(new Map<string, number>());
+  const warned = useRef(new Set<string>());
+  const live = useRef({ settings, wakeTests });
+  live.current = { settings, wakeTests };
 
-  const variantFor = (): AlarmVariant => (settings.alarm.variant === 'ab' ? nextVariant(wakeTests) : settings.alarm.variant);
-
-  const ring = (record: AlertRecord) => {
-    const variant = record.alarmVariant ?? variantFor();
+  const ring = useCallback((record: AlertRecord) => {
+    const passed = passedAt.current.get(record.event.id);
+    if (passed && Date.now() - passed < PASS_QUIET_MS) return;
+    const { settings: s, wakeTests: tests } = live.current;
+    const variant = record.alarmVariant ?? (s.alarm.variant === 'ab' ? nextVariant(tests) : s.alarm.variant);
     record.alarmVariant = variant;
     setAlarmFor(record);
-    startAlarm(variant, settings.alarm.volume, (cycle) => {
+    startAlarm(variant, s.alarm.volume, (cycle) => {
       // Variant B speaks the alert between pulses.
-      if (variant === 'B' && cycle % 2 === 1 && settings.a11y.speech) {
-        void speak(`${record.event.from}: ${labelFor(record.event)}`, settings.language);
-      }
+      if (variant === 'B' && cycle % 2 === 1 && s.a11y.speech) void speak(`${record.event.from}: ${labelFor(record.event)}`, s.language);
+      if (s.a11y.haptics && cycle % 3 === 0) vibrate([700, 250, 700, 250, 700]);
     });
-    if (settings.a11y.haptics) vibrate([900, 300, 900, 300, 900, 300, 900]);
     void notify(t('care.needs', { from: record.event.from }), labelFor(record.event));
+  }, []);
+
+  const silence = () => {
+    stopAlarm();
+    stopVibration();
+    setAlarmFor(null);
   };
 
-  // Ring on every incoming alert; stop when anyone answers it.
   useEffect(() => {
     if (!hub) return;
     return hub.on((e) => {
       if (e.type === 'incoming' && e.record.event.urgency !== 'info') ring(e.record);
     });
-  }, [hub]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hub, ring]);
 
+  // Someone else answered, or the person cancelled: stop ringing.
   useEffect(() => {
-    if (alarmFor && alarmFor.status !== 'delivered' && alarmFor.status !== 'sent' && alarmFor.status !== 'sending') {
-      stopAlarm();
-      stopVibration();
-      if (wakeRun.current) finishWake(alarmFor.ackAt ?? Date.now());
-      setAlarmFor(null);
-    }
-  }); // eslint-disable-line react-hooks/exhaustive-deps
+    if (alarmFor && ['acked', 'resolved', 'cancelled'].includes(alarmFor.status)) silence();
+  }, [version, alarmFor]);
 
-  // Keep the device awake while on duty, so the alarm can ring.
+  // Stay awake while on duty, and arm the alarm where the platform allows it without a tap.
   useEffect(() => {
     void keepAwake(true);
+    void unlockAudio().then((ok) => ok && setArmed(true));
     const off = rearmWakeLockOnVisible(() => true);
     return () => {
       off();
+      stopAlarm();
+      stopVibration();
       void keepAwake(false);
     };
   }, []);
 
-  // Night wake test: ring at the chosen time, measure time to "On my way".
-  useEffect(() => {
-    if (!wakePlanned || now < wakePlanned) return;
-    setWakePlanned(null);
-    startWakeTest();
-  }, [now, wakePlanned]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const startWakeTest = () => {
-    const variant = variantFor();
-    wakeRun.current = { variant, start: Date.now() };
-    const fake: AlertRecord = {
-      event: { id: 'wake-' + Date.now(), kind: 'test', code: 'wake-test', urgency: 'urgent', deviceId: 'self', from: t('care.wakeTest'), at: Date.now(), step: 0, test: true },
+  // ---- wake tests ----
+  const startWakeTest = useCallback(() => {
+    const { settings: s, wakeTests: tests } = live.current;
+    const variant = s.alarm.variant === 'ab' ? nextVariant(tests) : s.alarm.variant;
+    const start = Date.now();
+    wakeRun.current = { variant, start };
+    ring({
+      event: { id: 'wake-' + start, kind: 'test', code: 'wake-test', urgency: 'urgent', deviceId: 'self', from: t('care.wakeTest'), at: start, step: 0, test: true },
       mine: false,
       status: 'delivered',
-      raisedAt: Date.now(),
+      raisedAt: start,
       deliveredTo: [],
       steps: 1,
       channels: ['siren'],
       alarmVariant: variant,
-    };
-    ring(fake);
-  };
+    });
+  }, [ring]);
 
-  const finishWake = (at: number) => {
+  const finishWake = (ackMs: number | null) => {
     const run = wakeRun.current;
     if (!run) return;
-    addWakeTest({ at: run.start, variant: run.variant, ackMs: at - run.start });
+    addWakeTest({ at: run.start, variant: run.variant, ackMs });
     wakeRun.current = null;
   };
 
-  const answer = (r: AlertRecord) => {
-    stopAlarm();
-    stopVibration();
-    if (r.event.kind === 'test' && r.event.code === 'wake-test') {
-      finishWake(Date.now());
-      setAlarmFor(null);
-      return;
+  useEffect(() => {
+    if (wakePlanned && now >= wakePlanned) {
+      setWakePlanned(null);
+      startWakeTest();
     }
-    hub?.acknowledge(r.event.id);
-    setAlarmFor(null);
-  };
+    if (wakeRun.current && now - wakeRun.current.start > WAKE_GIVE_UP_MS) {
+      finishWake(null);
+      silence();
+    }
+  }, [now]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const answer = (r: AlertRecord) => {
+    silence();
+    if (r.event.code === 'wake-test') finishWake(Date.now() - r.raisedAt);
+    else hub?.acknowledge(r.event.id);
+  };
+  const pass = (r: AlertRecord) => {
+    passedAt.current.set(r.event.id, Date.now());
+    silence();
+    hub?.pass(r.event.id);
+  };
   const arm = async () => {
     setArmed(await unlockAudio());
     void askNotificationPermission();
   };
 
-  // Screenshot states.
   useEffect(() => {
     if (shot === 'alert' && peers) {
       const h = setTimeout(() => peers.raise('help', 'call'), 800);
@@ -125,17 +141,38 @@ export function CaregiverRole() {
   }, [shot, peers]);
 
   const list = hub?.list() ?? [];
-  const open = list.filter((r) => !r.mine && (r.status === 'delivered' || r.status === 'sent'));
-  const devices = useMemo(() => [...(hub?.devices.values() ?? [])].sort((a, b) => b.lastSeen - a.lastSeen), [hub, version]); // eslint-disable-line react-hooks/exhaustive-deps
-  const stale = staleDevices(devices, now);
   const received = list.filter((r) => !r.mine);
-  const summary = summariseAlerts(received.map((r) => ({ ...r, mine: true })), now);
+  const open = received.filter((r) => r.status === 'delivered' || r.status === 'sent');
+  const going = received.filter((r) => r.status === 'acked' && now - (r.ackAt ?? 0) < 15 * 60_000);
+  const devices = useMemo(() => [...(hub?.devices.values() ?? [])].sort((a, b) => a.from.localeCompare(b.from)), [hub, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stale = staleDevices(devices, hub?.staleMs ?? Infinity, now);
+
+  // A device that goes quiet is a failure nobody would hear: say it once, clearly.
+  useEffect(() => {
+    for (const d of devices) {
+      const isStale = stale.includes(d) && d.role !== 'caregiver';
+      if (isStale && !warned.current.has(d.deviceId)) {
+        warned.current.add(d.deviceId);
+        chime('error');
+        void notify(t('care.deviceQuiet', { name: d.from }), t('care.offline', { ago: ago(d.lastSeen, now) }));
+      } else if (!isStale) warned.current.delete(d.deviceId);
+    }
+  }, [now, devices, stale]);
+
   const variants = compareVariants(wakeTests);
+  const woke = variants.reduce((a, v) => a + v.woke, 0);
+  const tested = variants.reduce((a, v) => a + v.n, 0);
+  const typical = answerTime(list);
+
+  useScene(alarmFor ? { flood: 1, glow: 1.15, spin: 1.2 } : open.length ? { glow: 1, sweep: 0.7, spin: 1.3 } : { glow: armed ? 0.6 : 0.3, spin: 0.1 });
+
+  if (alarmFor) return <Alarm record={alarmFor} now={now} onAnswer={() => answer(alarmFor)} onPass={() => pass(alarmFor)} />;
 
   return (
-    <main className="shell wide" aria-label={t('role.caregiver.short')}>
+    <main className="shell" aria-label={t('role.caregiver.short')}>
       <TopBar
-        eyebrow={t('care.eyebrow')}
+        title={settings.deviceName || t('care.eyebrow')}
+        status={<LinkStatus state={link} demo={demo} blocked={cannotSend(settings.server)} />}
         right={
           <>
             <IconButton icon="chart" label={t('common.metrics')} onClick={() => go('metrics')} />
@@ -143,165 +180,146 @@ export function CaregiverRole() {
           </>
         }
       />
-      <div className="row spread wrap">
-        <LinkStatus state={link} demo={demo} />
-        {armed ? (
-          <span className="status">
-            <span className="dot ok" />
-            {t('care.armed')}
-          </span>
-        ) : (
-          <button className="btn primary" onClick={() => void arm()}>
-            <Icon name="bell" /> {t('care.arm')}
-          </button>
-        )}
-      </div>
 
       <div className="cols">
-        <div className="stack" style={{ gap: 18 }}>
-          {open.length === 0 ? (
-            <section className="card xl stack" style={{ gap: 10, minHeight: 220, justifyContent: 'space-between' }}>
-              <span className="eyebrow">{t('care.eyebrow')}</span>
-              <div>
-                <h1 className="display">{t('care.allCalm')}</h1>
-                <p className="label" style={{ marginTop: 8 }}>
-                  {t('care.allCalmSub')}
-                </p>
-              </div>
-              {demo && peers && (
-                <div className="row wrap">
-                  <button className="chip" onClick={() => peers.raise('help', 'call')}>
-                    {t('need.help')}
-                  </button>
-                  <button className="chip" onClick={() => peers.raise('water', 'need')}>
-                    {t('need.water')}
-                  </button>
-                  <button className="chip" onClick={() => peers.raise('device-alarm', 'device-alarm')}>
-                    {t('device-alarm')}
-                  </button>
-                </div>
-              )}
-            </section>
-          ) : (
+        <div className="stack" style={{ gap: 16 }}>
+          {open.length > 0 ? (
             open.map((r) => <OpenAlert key={r.event.id} record={r} now={now} onAnswer={() => answer(r)} />)
+          ) : (
+            <section className="calm">
+              <Lens className="calm-lens" />
+              <h1 className="mega">{t('care.allCalm')}</h1>
+              <p className="body muted" style={{ maxWidth: '22em' }}>
+                {armed ? t('care.allCalmSub') : t('care.notArmed')}
+              </p>
+            </section>
           )}
 
-          <section className="card stack" aria-label={t('care.devices')}>
-            <div className="card-row">
-              <span className="eyebrow">{t('care.devices')}</span>
-              {stale.length > 0 && <span className="badge orange">{stale.length}</span>}
-            </div>
-            {devices.length === 0 ? (
-              <p className="label">{t('care.noDevices')}</p>
-            ) : (
-              <div className="list">
-                {devices.map((d) => {
-                  const isStale = stale.includes(d);
-                  return (
-                    <div className="list-item" key={d.deviceId}>
-                      <Icon name={ROLE_ICON[d.role]} />
-                      <div className="grow">
-                        <div style={{ fontWeight: 600 }}>{d.from}</div>
-                        <div className="label" style={isStale ? { color: 'var(--orange-soft)' } : undefined}>
-                          {t(`role.${d.role}.short`)} · {isStale ? t('care.offline', { ago: ago(d.lastSeen, now) }) : t('care.seen', { ago: ago(d.lastSeen, now) })}
-                          {d.battery !== undefined ? ` · ${t('care.battery', { n: d.battery })}` : ''}
-                          {d.mains ? ` · ${t('care.onMains')}` : ''}
-                        </div>
-                      </div>
-                      <span className={`dot ${isStale ? 'alarm' : 'ok'}`} />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
+          {!armed && (
+            <button className="btn primary xl block" onClick={() => void arm()}>
+              <Icon name="bell" /> {t('care.arm')}
+            </button>
+          )}
 
-        <div className="stack" style={{ gap: 18 }}>
-          <section className="card stack" style={{ gap: 18 }}>
-            <span className="eyebrow">{t('metrics.title')}</span>
-            <div className="grid-2">
-              <Stat value={formatMs(summary.deliveryP50)} label={t('metrics.deliveryP50')} />
-              <Stat value={formatMs(summary.ackP50)} label={t('metrics.ack')} accent />
-              <Stat value={formatPct(summary.deliveredShareWithinTarget)} label={t('metrics.delivery')} sub={t('metrics.deliveryTarget')} />
-              <Stat
-                value={variants.some((v) => v.n) ? `${variants.reduce((a, v) => a + v.woke, 0)}/${variants.reduce((a, v) => a + v.n, 0)}` : '–'}
-                label={t('metrics.wake')}
-                sub={t('metrics.wakeTarget')}
-              />
-            </div>
-          </section>
-
-          <section className="card stack" aria-label={t('care.wakeTest')}>
-            <span className="eyebrow">{t('care.wakeTest')}</span>
-            <p className="label">{t('care.wakeTestHint')}</p>
-            <div className="row wrap">
-              <label className="field" style={{ flex: 1, minWidth: 140 }}>
-                <span className="label">{t('care.wakeTestAt')}</span>
-                <input className="input" type="time" value={wakeAt} onChange={(e) => setWakeAt(e.target.value)} />
-              </label>
-              <button
-                className="btn"
-                style={{ alignSelf: 'flex-end' }}
-                onClick={() => {
-                  void arm();
-                  setWakePlanned(nextTime(wakeAt));
-                }}
-              >
-                {t('care.wakeTestSchedule')}
-              </button>
-              <button
-                className="btn ghost"
-                style={{ alignSelf: 'flex-end' }}
-                onClick={() => {
-                  void arm();
-                  startWakeTest();
-                }}
-              >
-                {t('care.wakeTestNow')}
-              </button>
-            </div>
-            {wakePlanned && <span className="label">{t('care.wakeTestScheduled', { time: new Date(wakePlanned).toLocaleString() })}</span>}
-            <div className="grid-2">
-              {variants.map((v) => (
-                <div key={v.variant} className="card tight stack" style={{ gap: 4 }}>
-                  <span className="label">{t('metrics.variant', { v: v.variant })}</span>
-                  <span className="title num">{formatPct(v.wakeShare)}</span>
-                  <span className="label">{t('metrics.woke', { n: v.woke, total: v.n })}</span>
+          {going.map((r) => (
+            <section key={r.event.id} className="card row lit">
+              <Avatar name={r.event.from} />
+              <div className="grow">
+                <div className="strong">{t('care.ackedBy', { name: r.ackBy === 'phone' ? t('call.someone') : (r.ackBy ?? t('call.someone')) })}</div>
+                <div className="label">
+                  {r.event.from}: {labelFor(r.event)}
                 </div>
-              ))}
-            </div>
-          </section>
+              </div>
+              <button className="chip" onClick={() => hub?.resolve(r.event.id)}>
+                {t('care.resolve')}
+              </button>
+            </section>
+          ))}
 
-          <section className="card stack" aria-label={t('care.history')}>
-            <span className="eyebrow">{t('care.history')}</span>
-            {received.length === 0 ? (
-              <p className="label">{t('care.noHistory')}</p>
+          <section className="stack" aria-label={t('care.devices')}>
+            {devices.length === 0 ? (
+              <p className="card label">{t('care.noDevices')}</p>
             ) : (
-              <div className="list">
-                {received.slice(0, 8).map((r) => (
-                  <div className="list-item" key={r.event.id}>
-                    <span className={`dot ${r.event.urgency === 'urgent' ? 'alarm' : 'kitchen'}`} />
-                    <div className="grow">
-                      <div style={{ fontWeight: 600 }}>
-                        {r.event.from}: {labelFor(r.event)}
-                      </div>
-                      <div className="label">
-                        {ago(r.raisedAt, now)}
-                        {r.ackBy ? ` · ${t('care.ackedBy', { name: r.ackBy })}` : ''}
-                        {r.ackAt ? ` · ${formatMs(r.ackAt - r.raisedAt)}` : ''}
-                      </div>
-                    </div>
-                    <span className="badge">{r.status}</span>
-                  </div>
+              <div className="grid-2">
+                {devices.map((d) => (
+                  <DeviceCard key={d.deviceId} d={d} stale={stale.includes(d)} now={now} />
                 ))}
               </div>
             )}
           </section>
+
+          {demo && peers && (
+            <section className="stack" style={{ gap: 10 }}>
+              <span className="label">{t('care.demoTry')}</span>
+              <div className="row wrap">
+                {(
+                  [
+                    ['help', 'call', t('need.help')],
+                    ['water', 'need', t('need.water')],
+                    ['device-alarm', 'device-alarm', t('device-alarm')],
+                  ] as const
+                ).map(([code, kind, label]) => (
+                  <button key={code} className="chip" onClick={() => (void arm(), peers.raise(code, kind))}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <div className="stack" style={{ gap: 16 }}>
+          <div className="grid-2">
+            <StatCard cap={t('care.stat.answer')} sub={t('care.stat.answerSub')} value={<Dur ms={typical} />} foot={t('care.stat.answerFoot', { n: received.filter((r) => r.ackAt).length })} icon="clock" lit={typical !== null} />
+            <StatCard cap={t('care.stat.wake')} sub={t('care.stat.wakeSub')} value={tested ? <>{woke}<span className="unit">/ {tested}</span></> : '–'} foot={t('metrics.wakeTarget')} icon="moon" />
+          </div>
+
+          <section className="card xl stack" aria-label={t('care.wakeTest')} style={{ gap: 18 }}>
+            <div className="stack" style={{ gap: 8 }}>
+              <h2 className="title">{t('care.wakeTest')}</h2>
+              <p className="label">{t('care.wakeTestHint')}</p>
+            </div>
+            <div className="grid-2">
+              {variants.map((v) => (
+                <div key={v.variant} className="row spread">
+                  <span className="cap">
+                    <b>{t('metrics.variant', { v: v.variant })}</b>
+                    <span className="muted">{t(`care.alarm.${v.variant}`)}</span>
+                  </span>
+                  <span className="title num">
+                    {v.woke}
+                    <span className="unit">/ {v.n}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+            {wakePlanned ? (
+              <div className="row spread">
+                <span className="strong">{t('care.wakeTestScheduled', { time: new Date(wakePlanned).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) })}</span>
+                <button className="chip" onClick={() => setWakePlanned(null)}>
+                  {t('common.cancel')}
+                </button>
+              </div>
+            ) : (
+              <div className="row wrap">
+                <input className="input" style={{ flex: '1 1 8.5rem' }} type="time" value={wakeAt} onChange={(e) => setWakeAt(e.target.value)} aria-label={t('care.wakeTestAt')} />
+                <button className="btn" onClick={() => (void arm(), setWakePlanned(nextTime(wakeAt)))}>
+                  {t('care.wakeTestSchedule')}
+                </button>
+                <button className="btn ghost" onClick={() => (void arm(), startWakeTest())}>
+                  {t('care.wakeTestNow')}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {received.length > 0 && (
+            <section className="card stack" aria-label={t('care.history')}>
+              <span className="eyebrow">{t('care.history')}</span>
+              <div className="list">
+                {received.slice(0, 8).map((r) => (
+                  <div className="list-item" key={r.event.id}>
+                    <span className={`dot ${r.event.urgency === 'urgent' ? 'alarm' : 'kitchen'}`} style={{ margin: 0 }} />
+                    <div className="grow">
+                      <div className="strong">
+                        {r.event.from}: {labelFor(r.event)}
+                      </div>
+                      <div className="label">
+                        {ago(r.raisedAt, now)}, {t(`status.${r.status}`)}
+                      </div>
+                    </div>
+                    {r.ackAt && r.deliveredAt && (
+                      <span className="subtitle num">
+                        <Dur ms={Math.max(0, r.ackAt - r.deliveredAt)} />
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
-
-      {alarmFor && <AlarmTakeover record={alarmFor} now={now} onAnswer={() => answer(alarmFor)} />}
     </main>
   );
 }
@@ -314,46 +332,83 @@ function nextTime(hhmm: string): number {
   return d.getTime();
 }
 
+function DeviceCard({ d, stale, now }: { d: DeviceSeen; stale: boolean; now: number }) {
+  const power = [d.battery !== undefined ? t('care.battery', { n: d.battery }) : '', d.mains ? t('care.onMains') : d.mains === false ? t('care.onBattery') : ''].filter(Boolean).join(', ');
+  return (
+    <div className={`card stack ${stale ? 'lit' : ''}`} style={{ minHeight: 158, justifyContent: 'space-between' }}>
+      <div className="row spread top">
+        <span className="disc">
+          <Icon name={ROLE_ICON[d.role]} />
+        </span>
+        <span className={`dot ${stale ? 'alarm' : 'ok'}`} style={{ margin: 6 }} />
+      </div>
+      <div className="stack" style={{ gap: 4 }}>
+        <span className="subtitle">{d.from}</span>
+        <span className="label">{stale ? t('care.offline', { ago: ago(d.lastSeen, now) }) : power || t('care.seen', { ago: ago(d.lastSeen, now) })}</span>
+      </div>
+    </div>
+  );
+}
+
 function OpenAlert({ record, now, onAnswer }: { record: AlertRecord; now: number; onAnswer: () => void }) {
   return (
-    <section className="card xl stack" style={{ gap: 16, borderColor: 'var(--orange)' }} role="alert">
-      <div className="card-row">
-        <div className="stack" style={{ gap: 6 }}>
-          <span className="label">{labelFor(record.event)}</span>
-          <h1 className="display">{t('care.needs', { from: record.event.from })}</h1>
-        </div>
-        <span className="huge-num num" style={{ fontSize: '2.6rem' }}>
-          {clockText(now - record.raisedAt)}
+    <section className="card xl lit stack" style={{ gap: 20 }} role="alert">
+      <div className="row spread top">
+        <span className="cap">
+          <b>{labelFor(record.event)}</b>
+          {!!record.passedBy?.length && <span className="muted">{t('care.passed')}</span>}
         </span>
+        <span className="title num">{clockText(now - record.raisedAt)}</span>
       </div>
+      <h1 className="display">{t('care.needs', { from: record.event.from })}</h1>
       <StepStrip step={2} />
       <button className="btn primary xl block" onClick={onAnswer}>
-        <Icon name="arrow" /> {t('care.onMyWay')}
+        {t('care.onMyWay')} <Icon name="arrow" />
       </button>
     </section>
   );
 }
 
-function AlarmTakeover({ record, now, onAnswer }: { record: AlertRecord; now: number; onAnswer: () => void }) {
+/** The alarm. Readable at arm's length by someone who was asleep two seconds ago. */
+function Alarm({ record, now, onAnswer, onPass }: { record: AlertRecord; now: number; onAnswer: () => void; onPass: () => void }) {
+  const test = record.event.test;
+  // On the Windows app, Enter or Space answers: no hunting for the mouse at 3 am.
+  const answer = useRef(onAnswer);
+  answer.current = onAnswer;
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      answer.current();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
   return (
-    <div className="takeover" role="alertdialog" aria-label={t('care.needs', { from: record.event.from })}>
+    <main className="full on-light" role="alertdialog" aria-label={t('care.needs', { from: record.event.from })}>
       <div className="row spread">
-        <span className="eyebrow">{record.event.test ? t('common.test') : t('care.eyebrow')}</span>
+        <span className="eyebrow">{record.steps > 1 ? t('care.step', { n: record.steps }) : test ? t('common.test') : labelFor(record.event)}</span>
         <span className="title num">{clockText(now - record.raisedAt)}</span>
       </div>
-      <div className="stack" style={{ gap: 14 }}>
-        <span className="takeover-icon">
-          <Icon name={record.event.urgency === 'urgent' ? 'bell' : 'heart'} />
-        </span>
-        <h1 className="display" style={{ fontSize: '3.3rem' }}>
-          {record.event.test ? t('care.wakeTest') : t('care.needs', { from: record.event.from })}
-        </h1>
-        <p className="title">{labelFor(record.event)}</p>
-        {record.steps > 1 && <p className="label">{t('care.step', { n: record.steps })}</p>}
+      <Lens className="call-lens" style={{ margin: '3vh auto 0', width: 'min(52vw, 30vh, 320px)' }}>
+        <Icon name="bell" />
+      </Lens>
+      <div className="push stack" style={{ gap: 28 }}>
+        <div className="stack">
+          <h1 className="mega">{record.event.code === 'wake-test' ? t('care.wakeTest') : t('care.needs', { from: record.event.from })}</h1>
+          {record.event.kind !== 'call' && !test && <p className="title">{labelFor(record.event)}</p>}
+        </div>
+        <div className="stack">
+          <button className="btn dark hero-btn block" onClick={onAnswer}>
+            {t(record.event.code === 'wake-test' ? 'care.awake' : 'care.onMyWay')} <Icon name="arrow" />
+          </button>
+          {!test && (
+            <button className="btn ghost xl block" onClick={onPass}>
+              {t('care.cantGo')}
+            </button>
+          )}
+        </div>
       </div>
-      <button className="btn dark xl block" style={{ minHeight: 96, fontSize: '1.5rem' }} onClick={onAnswer} autoFocus>
-        <Icon name="arrow" /> {t('care.onMyWay')}
-      </button>
-    </div>
+    </main>
   );
 }

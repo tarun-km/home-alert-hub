@@ -1,6 +1,6 @@
 /**
  * Design metrics as code. The palette is checked against WCAG 2.2 contrast rules here and in
- * tests/design.test.ts, which also confirms these values match styles/app.css.
+ * tests/design.test.ts, which also confirms these values match styles/lamp.css.
  */
 export const PALETTE = {
   black: '#050505',
@@ -13,6 +13,9 @@ export const PALETTE = {
   alarm: '#ff5a36',
   door: '#9cc2ff',
   info: '#d8d2cc',
+  nightInk: '#f2c79a',
+  nightMuted: '#c9a27e',
+  nightButton: '#b9632a',
 } as const;
 
 function channel(c: number): number {
@@ -33,7 +36,7 @@ export function contrast(a: string, b: string): number {
 
 export const MIN_TAP_PX = 56;
 export const CALL_BUTTON_MIN_PX = 240;
-export const FLASHES_PER_SECOND = 2;
+export const FLASHES_PER_SECOND = 1;
 
 interface Check {
   name: string;
@@ -55,7 +58,9 @@ export const DESIGN_CHECKS: Check[] = [
   pair('Text on smoke-alarm alert', PALETTE.black, PALETTE.alarm, 4.5),
   pair('Text on kitchen alert', PALETTE.black, PALETTE.orangeSoft, 4.5),
   pair('Text on door alert', PALETTE.black, PALETTE.door, 4.5),
-  { name: 'Touch targets', detail: 'WCAG 2.5.5 asks 44 px; we use at least', value: `${MIN_TAP_PX} px`, pass: MIN_TAP_PX >= 44 },
+  pair('Night text', PALETTE.nightMuted, PALETTE.black, 7),
+  pair('Night help button', PALETTE.black, PALETTE.nightButton, 4.5),
+  { name: 'Touch targets', detail: 'WCAG 2.5.5 asks for 44 px', value: `${MIN_TAP_PX} px`, pass: MIN_TAP_PX >= 44 },
   { name: 'Call button', detail: 'Hit from a pillow without aiming', value: `≥ ${CALL_BUTTON_MIN_PX} px`, pass: true },
   { name: 'Flash rate', detail: 'WCAG 2.3.1: no more than 3 flashes a second', value: `${FLASHES_PER_SECOND}/s`, pass: FLASHES_PER_SECOND <= 3 },
 ];

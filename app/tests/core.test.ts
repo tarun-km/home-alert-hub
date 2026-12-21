@@ -7,6 +7,7 @@ import { Dwell, PressFilter, Scanner } from '../src/core/scanning';
 import { AlertHub, type HubPlatform } from '../src/core/hub';
 import { LoopbackTransport, resetLoopback, type PublishOptions, type Transport } from '../src/core/transport';
 import { defaultSettings } from '../src/core/store';
+import { HEARTBEAT_DAILY_SHARE, NODE_HEARTBEAT_MIN, PUBLIC_DAILY_LIMIT, RESERVED_FOR_ALERTS, heartbeatMinutes, staleAfterMs } from '../src/core/budget';
 import type { AlertEvent, AlertRecord, Settings } from '../src/core/types';
 
 const event: AlertEvent = {
@@ -187,6 +188,51 @@ describe('metrics', () => {
   });
 });
 
+describe('message budget on the public server', () => {
+  const pub = 'https://ntfy.sh';
+
+  it('never lets health signals use the messages a call for help needs', () => {
+    for (let devices = 1; devices <= 12; devices++) {
+      const perDay = (devices * 24 * 60) / heartbeatMinutes(pub, devices);
+      expect(perDay).toBeLessThanOrEqual(HEARTBEAT_DAILY_SHARE);
+      expect(PUBLIC_DAILY_LIMIT - perDay).toBeGreaterThan(RESERVED_FOR_ALERTS);
+    }
+    expect((24 * 60) / NODE_HEARTBEAT_MIN).toBeLessThan(HEARTBEAT_DAILY_SHARE);
+  });
+
+  it('checks more often on a self-hosted server, which has no daily limit', () => {
+    expect(heartbeatMinutes('http://192.168.1.10:8080', 5)).toBe(5);
+    expect(heartbeatMinutes('https://ntfy.sh/', 5)).toBeGreaterThan(30);
+  });
+
+  it('waits for more than two missed signals before calling a device offline', () => {
+    for (const n of [1, 3, 6]) expect(staleAfterMs(pub, n)).toBeGreaterThan(2 * heartbeatMinutes(pub, n) * 60_000);
+  });
+
+  it('pauses health signals when the quota runs low, and still sends alerts', async () => {
+    const sent: PublishOptions[] = [];
+    const transport: Transport = {
+      name: 'low',
+      quota: async () => ({ limit: 250, remaining: RESERVED_FOR_ALERTS - 1 }),
+      publish: async (o) => void sent.push(o),
+      subscribe: () => () => {},
+    };
+    const s: Settings = { ...defaultSettings(), role: 'call', deviceName: 'Ravi', topic: 'hah-testtopic12345' };
+    const hub = new AlertHub({
+      transport,
+      settings: () => s,
+      platform: { siren: () => {}, sms: async () => false, battery: async () => ({}) },
+      text: () => ({ title: 'Help', message: 'help', ackLabel: 'On my way', sms: 'Help' }),
+    });
+    await hub.sendHeartbeat();
+    expect(sent).toHaveLength(0);
+    hub.raise({ kind: 'call', code: 'help', urgency: 'urgent' });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent).toHaveLength(1);
+    hub.dispose();
+  });
+});
+
 describe('AlertHub end to end over the loopback transport', () => {
   beforeEach(() => resetLoopback());
 
@@ -217,6 +263,25 @@ describe('AlertHub end to end over the loopback transport', () => {
     const done = await acked;
     expect(done.status).toBe('acked');
     expect(done.ackBy).toBe('Anita');
+    person.dispose();
+    carer.dispose();
+  });
+
+  it('calls the next step at once when a caregiver cannot go', async () => {
+    const person = hubFor('call', 'Ravi');
+    const carer = hubFor('caregiver', 'Anita');
+    person.start();
+    carer.start();
+    const incoming = new Promise<AlertRecord>((res) => carer.on((e) => e.type === 'incoming' && res(e.record)));
+    const r = person.raise({ kind: 'call', code: 'help', urgency: 'urgent' });
+    await incoming;
+    expect(person.records.get(r.event.id)?.steps).toBe(1);
+    carer.pass(r.event.id);
+    await new Promise((res) => setTimeout(res, 60));
+    const mine = person.records.get(r.event.id)!;
+    expect(mine.passedBy).toEqual(['Anita']);
+    expect(mine.steps).toBe(2);
+    expect(mine.status).not.toBe('acked');
     person.dispose();
     carer.dispose();
   });

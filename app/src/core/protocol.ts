@@ -5,7 +5,7 @@
  * with the free ntfy app, even without this app installed. The machine-readable part rides in
  * the message's click URL (homealerthub://alert?...), which also opens this app when tapped.
  *
- * Receipts (delivered, ack, resolved, cancel) and heartbeats go to a separate control topic
+ * Receipts (delivered, ack, pass, resolved, cancel) and heartbeats go to a separate control topic
  * as short pipe-separated strings, so the ESP32 firmware and the ntfy app's action buttons can
  * produce them with a static body.
  */
@@ -91,7 +91,7 @@ export function decodeControl(text: string, receivedAt: number): Control | null 
       mains: mains === '' || mains === undefined ? undefined : mains === '1',
     };
   }
-  if (type === 'delivered' || type === 'ack' || type === 'resolved' || type === 'cancel') {
+  if (type === 'delivered' || type === 'ack' || type === 'pass' || type === 'resolved' || type === 'cancel') {
     const [, alertId, by, at] = parts;
     if (!alertId) return null;
     return { type, alertId, by: by || 'someone', at: toTime(at, receivedAt) };

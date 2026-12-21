@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DESIGN_CHECKS, PALETTE, contrast } from '../src/ui/design-metrics';
+import { DESIGN_CHECKS, PALETTE, contrast, luminance } from '../src/ui/design-metrics';
 import { en } from '../src/i18n/en';
 import { hi } from '../src/i18n/hi';
 
-const css = readFileSync(resolve(__dirname, '../src/styles/app.css'), 'utf8');
+const css = readFileSync(resolve(__dirname, '../src/styles/lamp.css'), 'utf8');
 
 describe('design system', () => {
   it('keeps the palette in the stylesheet and in the checks identical', () => {
@@ -17,6 +17,7 @@ describe('design system', () => {
       '--muted': PALETTE.muted,
       '--alarm': PALETTE.alarm,
       '--door': PALETTE.door,
+      '--info': PALETTE.info,
     };
     for (const [name, value] of Object.entries(vars)) {
       expect(css, name).toMatch(new RegExp(`${name}:\\s*${value}`, 'i'));
@@ -33,10 +34,15 @@ describe('design system', () => {
   });
 
   it('flashes no faster than 3 times a second', () => {
-    const m = css.match(/\.takeover\.flash\s*{\s*animation:\s*flash\s+([\d.]+)s/);
+    const m = css.match(/\.flash-layer\.on\s*{\s*animation:\s*flash\s+([\d.]+)s/);
     expect(m).not.toBeNull();
-    // Two colour changes per cycle.
-    expect(2 / Number(m![1])).toBeLessThanOrEqual(3);
+    // One on/off pair per cycle is one flash.
+    expect(1 / Number(m![1])).toBeLessThanOrEqual(3);
+  });
+
+  it('keeps night colours readable but never brighter than the day orange', () => {
+    expect(css).toMatch(new RegExp(`--orange:\\s*${PALETTE.nightButton}`, 'i'));
+    expect(luminance(PALETTE.nightButton)).toBeLessThan(luminance(PALETTE.orange));
   });
 
   it('has no Hindi key that does not exist in English', () => {

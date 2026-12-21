@@ -4,45 +4,33 @@ import { Icon, Logo, type IconName } from './icons';
 import { t } from '../i18n';
 import type { LinkState } from '../core/transport';
 
-export function Backdrop() {
-  return <div className="backdrop" aria-hidden="true" />;
-}
-
-export function Eyebrow({ children }: { children: ReactNode }) {
-  return <span className="eyebrow">{children}</span>;
-}
-
-export function TopBar({
-  eyebrow,
-  right,
-}: {
-  eyebrow?: string;
-  right?: ReactNode;
-}) {
+export function TopBar({ title, status, right }: { title: string; status?: ReactNode; right?: ReactNode }) {
   return (
     <header className="topbar">
       <div className="brand">
-        <span style={{ color: 'var(--ink)' }}>
-          <Logo size={30} />
-        </span>
-        <span>{eyebrow ?? t('appName')}</span>
+        <Logo size={38} />
+        <div>
+          <div className="brand-name">{title}</div>
+          {status}
+        </div>
       </div>
       <div className="topbar-actions">{right}</div>
     </header>
   );
 }
 
-export function IconButton({
-  icon,
-  label,
-  onClick,
-  className = '',
-}: {
-  icon: IconName;
-  label: string;
-  onClick: () => void;
-  className?: string;
-}) {
+export function PageBar({ title, onBack }: { title: string; onBack: () => void }) {
+  return (
+    <header className="row" style={{ gap: 14 }}>
+      <span className="topbar">
+        <IconButton icon="back" label={t('common.back')} onClick={onBack} />
+      </span>
+      <span className="subtitle">{title}</span>
+    </header>
+  );
+}
+
+export function IconButton({ icon, label, onClick, className = '' }: { icon: IconName; label: string; onClick: () => void; className?: string }) {
   return (
     <button className={`btn icon-btn ${className}`} onClick={onClick} aria-label={label} title={label} data-noscan>
       <Icon name={icon} />
@@ -50,78 +38,74 @@ export function IconButton({
   );
 }
 
-export function LinkStatus({ state, demo, smsReady }: { state: LinkState | 'none'; demo?: boolean; smsReady?: boolean }) {
+export function LinkStatus({ state, demo, smsReady, blocked }: { state: LinkState | 'none'; demo?: boolean; smsReady?: boolean; blocked?: boolean }) {
   const map = {
     open: { dot: 'ok', text: t('link.open') },
     connecting: { dot: 'kitchen', text: t('link.connecting') },
     offline: { dot: 'alarm', text: smsReady ? t('link.offline.sms') : t('link.offline') },
     none: { dot: 'info', text: t('link.notSetup') },
   } as const;
-  const m = map[state];
+  const m = blocked && !demo ? { dot: 'alarm', text: t('link.cannotSend') } : map[state];
   return (
-    <span className="status live" role="status" aria-live="polite">
+    <span className="status" role="status" aria-live="polite">
       <span className={`dot ${m.dot}`} />
-      {demo ? `${t('common.demo')} · ${m.text}` : m.text}
+      {demo ? t('common.demo') : m.text}
     </span>
   );
 }
 
 /**
- * The segmented telemetry bar from the reference card. `levels` are 0..1 per segment;
- * segments above `threshold` light white, `marks` are orange (detected events / done steps).
+ * The telemetry bar from the reference card: fine ticks, solid white runs where something is
+ * happening, taller orange blocks where something was detected. `levels` are 0..1.
  */
-export function Strip({
-  levels,
-  marks = [],
-  threshold = 0.35,
-  label,
-}: {
-  levels: number[];
-  marks?: number[];
-  threshold?: number;
-  label?: string;
-}) {
-  const markSet = new Set(marks);
+export function Strip({ levels, marks = [], threshold = 0.35, label }: { levels: number[]; marks?: number[]; threshold?: number; label?: string }) {
+  const marked = new Set(marks);
   return (
-    <div className="strip" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}>
-      {levels.map((v, i) => (
-        <i key={i} className={markSet.has(i) ? 'mark' : v >= threshold ? 'on' : ''} />
-      ))}
+    <svg
+      className="strip"
+      viewBox={`0 0 ${levels.length * 6} 20`}
+      preserveAspectRatio="none"
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+    >
+      {levels.map((v, i) =>
+        marked.has(i) ? (
+          <rect key={i} className="h" x={i * 6 - 0.2} y={2} width={6.4} height={16} />
+        ) : v >= threshold ? (
+          <rect key={i} className="f" x={i * 6 - 0.2} y={6.5} width={6.4} height={7} />
+        ) : (
+          <rect key={i} className="t" x={i * 6 + 2} y={6} width={1.7} height={8} />
+        ),
+      )}
+    </svg>
+  );
+}
+
+/** Progress of a call on the same strip: sent, seen, coming. */
+export function StepStrip({ step }: { step: number }) {
+  const per = 18;
+  const levels = Array.from({ length: per * 3 }, (_, i) => (i < step * per - 1 ? 1 : 0));
+  const head = step * per;
+  const marks = step >= 3 ? [per * 3 - 4, per * 3 - 3, per * 3 - 2, per * 3 - 1] : [head, head + 2, head + 3];
+  return (
+    <div className="stack" style={{ gap: 14 }}>
+      <Strip levels={levels} marks={marks} threshold={0.5} />
+      <div className="legend">
+        {(['sent', 'seen', 'coming'] as const).map((k, i) => (
+          <span key={k} className={step > i ? 'strong' : 'todo'}>
+            <span className="dot" style={step > i ? undefined : { opacity: 0.4 }} />
+            {t(`call.step.${k}`)}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
 
-/** Step progress drawn with the same strip: Sent > Seen > Coming. */
-export function StepStrip({ step, total = 3 }: { step: number; total?: number }) {
-  const per = 16;
-  const levels: number[] = [];
-  const marks: number[] = [];
-  for (let s = 0; s < total; s++) {
-    for (let i = 0; i < per; i++) {
-      const idx = s * per + i;
-      levels.push(s < step ? 1 : 0);
-      // The step in progress shows an orange lead; when every step is done the last one turns orange.
-      if ((s === step && i < 5) || (step >= total && s === total - 1)) marks.push(idx);
-    }
-  }
-  return <Strip levels={levels} marks={marks} threshold={0.5} />;
-}
-
-export function Pills<T extends string | number>({
-  options,
-  value,
-  onChange,
-  vertical,
-  label,
-}: {
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-  vertical?: boolean;
-  label: string;
-}) {
+export function Pills<T extends string | number>({ options, value, onChange, label }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; label: string }) {
   return (
-    <div className={`pills ${vertical ? 'vertical' : ''}`} role="group" aria-label={label}>
+    <div className="pills" role="group" aria-label={label}>
       {options.map((o) => (
         <button key={String(o.value)} aria-pressed={o.value === value} onClick={() => onChange(o.value)} data-noscan>
           {o.label}
@@ -132,41 +116,14 @@ export function Pills<T extends string | number>({
 }
 
 export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <button
-      className="toggle"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      data-noscan
-    />
-  );
+  return <button className="toggle" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} data-noscan />;
 }
 
-export function ToggleRow({
-  label,
-  hint,
-  checked,
-  onChange,
-  icon,
-  dot,
-}: {
-  label: string;
-  hint?: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  icon?: IconName;
-  dot?: string;
-}) {
+export function ToggleRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <div className="list-item">
-      {icon && <Icon name={icon} />}
-      {dot && <span className={`dot ${dot}`} />}
       <div className="grow">
-        <div className="body" style={{ fontWeight: 600 }}>
-          {label}
-        </div>
+        <div className="strong">{label}</div>
         {hint && <div className="label">{hint}</div>}
       </div>
       <Toggle checked={checked} onChange={onChange} label={label} />
@@ -174,29 +131,43 @@ export function ToggleRow({
   );
 }
 
-export function Stat({ value, label, sub, accent }: { value: ReactNode; label: string; sub?: string; accent?: boolean }) {
+/** Tall stat card: italic caption on top, big light numeral, one line of meaning at the foot. */
+export function StatCard({ cap, sub, value, foot, icon = 'spark', lit, wide }: { cap: string; sub?: string; value: ReactNode; foot?: string; icon?: IconName; lit?: boolean; wide?: boolean }) {
   return (
-    <div className="stack" style={{ gap: 4 }}>
-      <div className={`big-num num ${accent ? 'orange' : ''}`}>{value}</div>
-      <div className="label">{label}</div>
-      {sub && <div className="label" style={{ opacity: 0.85 }}>{sub}</div>}
+    <div className={`card stat ${lit ? 'lit' : ''} ${wide ? 'span' : ''}`}>
+      <span className="cap">
+        <b>{cap}</b>
+        {sub && <span className="muted">{sub}</span>}
+      </span>
+      <span className="big-num num">{value}</span>
+      {foot && (
+        <span className="row label">
+          <span className={`disc ${lit ? 'fire' : ''}`}>
+            <Icon name={icon} />
+          </span>
+          {foot}
+        </span>
+      )}
     </div>
   );
 }
 
-export function Frame({ children, on = true }: { children: ReactNode; on?: boolean }) {
+export function Corners() {
   return (
-    <div className="frame">
-      {on && (
-        <>
-          <span className="corner tl" />
-          <span className="corner tr" />
-          <span className="corner bl" />
-          <span className="corner br" />
-        </>
-      )}
-      {children}
-    </div>
+    <>
+      <span className="corner tl" />
+      <span className="corner tr" />
+      <span className="corner bl" />
+      <span className="corner br" />
+    </>
+  );
+}
+
+export function Avatar({ name, off }: { name: string; off?: boolean }) {
+  return (
+    <span className={`avatar ${off ? 'off' : ''}`} aria-hidden="true">
+      {[...(name.trim() || '?')][0].toUpperCase()}
+    </span>
   );
 }
 
@@ -218,7 +189,7 @@ export function Modal({ children, onClose, label }: { children: ReactNode; onClo
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
   return (
-    <div className="modal-back" onClick={onClose}>
+    <div className="modal-back" onClick={onClose} data-noscan>
       <div className="modal" role="dialog" aria-modal="true" aria-label={label} onClick={(e) => e.stopPropagation()}>
         {children}
       </div>
@@ -236,28 +207,26 @@ export function useTick(ms = 1000): number {
   return now;
 }
 
-/** Concentric arcs behind the call button: the signal going out. */
-export function Rings() {
+/** A duration with a small unit, e.g. 0.6 s, 38 s, 2:05 min. */
+export function Dur({ ms }: { ms: number | null | undefined }) {
+  if (ms === null || ms === undefined) return <>–</>;
+  const [v, u] = ms < 10_000 ? [(ms / 1000).toFixed(1), 's'] : ms < 60_000 ? [String(Math.round(ms / 1000)), 's'] : [clockText(ms), 'min'];
   return (
-    <svg className="rings" viewBox="0 0 400 400" aria-hidden="true">
-      {[120, 150, 180].map((r, i) => (
-        <circle key={r} cx="200" cy="200" r={r} fill="none" stroke="rgba(253,167,63,0.35)" strokeWidth="1" strokeDasharray={i === 1 ? '2 8' : undefined} />
-      ))}
-      <path d="M40 330 Q200 250 360 330" fill="none" stroke="rgba(255,255,255,0.12)" />
-    </svg>
+    <>
+      {v}
+      <span className="unit">{u}</span>
+    </>
   );
 }
 
-export function formatMs(ms: number | null | undefined): string {
-  if (ms === null || ms === undefined) return '–';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
-  return `${Math.floor(ms / 60_000)}:${String(Math.round((ms % 60_000) / 1000)).padStart(2, '0')}`;
-}
-
-export function formatPct(x: number | null | undefined): string {
-  if (x === null || x === undefined) return '–';
-  return `${Math.round(x * 100)}%`;
+export function Pct({ x }: { x: number | null | undefined }) {
+  if (x === null || x === undefined) return <>–</>;
+  return (
+    <>
+      {Math.round(x * 100)}
+      <span className="unit">%</span>
+    </>
+  );
 }
 
 export function clockText(ms: number): string {

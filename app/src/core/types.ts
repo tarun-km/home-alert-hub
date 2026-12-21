@@ -28,7 +28,7 @@ export interface AlertEvent {
 
 /** Machine messages on the control topic. */
 export type Control =
-  | { type: 'delivered' | 'ack' | 'resolved' | 'cancel'; alertId: string; by: string; at: number }
+  | { type: 'delivered' | 'ack' | 'pass' | 'resolved' | 'cancel'; alertId: string; by: string; at: number }
   | { type: 'hb'; deviceId: string; from: string; role: Role; at: number; battery?: number; mains?: boolean };
 
 export type AlertStatus = 'sending' | 'sent' | 'delivered' | 'acked' | 'resolved' | 'cancelled' | 'failed';
@@ -44,6 +44,8 @@ export interface AlertRecord {
   deliveredTo: string[];
   ackAt?: number;
   ackBy?: string;
+  /** Caregivers who answered "I can't go". */
+  passedBy?: string[];
   closedAt?: number;
   steps: number;
   channels: Array<'push' | 'sms' | 'siren'>;
@@ -119,7 +121,6 @@ export interface Settings {
     to: string;
   };
   alarm: { variant: AlarmVariant | 'ab'; volume: number };
-  heartbeatMin: number;
 }
 
 export interface DeviceSeen {

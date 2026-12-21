@@ -112,6 +112,17 @@ ipcMain.on('hah:keep-awake', (_e, on) => {
   }
 });
 
+// Alerts are published from here, not from the page: ntfy.sh accepts installed apps but not web pages.
+ipcMain.handle('hah:http', async (event, request) => {
+  if (!event.senderFrame?.url.startsWith('app://local/')) throw new Error('Not allowed');
+  const url = new URL(String(request?.url));
+  if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Not allowed');
+  const method = request.method === 'POST' ? 'POST' : 'GET';
+  const body = method === 'POST' ? String(request.body ?? '').slice(0, 16384) : undefined;
+  const res = await fetch(url, { method, headers: request.headers ?? {}, body, signal: AbortSignal.timeout(8000) });
+  return { status: res.status, text: (await res.text()).slice(0, 65536) };
+});
+
 ipcMain.on('hah:notify', (_e, title, body) => {
   if (Notification.isSupported()) new Notification({ title: String(title), body: String(body), urgency: 'critical' }).show();
 });
