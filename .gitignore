@@ -1,0 +1,4 @@
+firmware/secrets.yaml
+__pycache__/
+.claude/
+docs/screenshots/frames/
