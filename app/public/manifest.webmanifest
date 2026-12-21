@@ -1,0 +1,10 @@
+{
+  "name": "Home Alert Hub",
+  "short_name": "Alert Hub",
+  "description": "Bedside call, sound alerts and caregiver alarm, adapted to each disability.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#050505",
+  "theme_color": "#050505",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

@@ -1,25 +1,43 @@
-# Home Alert Hub: bedside call node (v1 slice)
+# Home Alert Hub: bedside call node (v0.2)
 #
-# One switch press -> local alarm buzzer sounds and a push alert goes to the
-# caregiver's phone through ntfy. Works on Wi-Fi only (SMS and BLE come later).
+# One switch press -> loud local buzzer + urgent push to every caregiver phone (ntfy).
+# A caregiver taps "On my way" -> the buzzer stops and the green "help coming" light turns on,
+# so the person in bed knows someone is coming. No answer in 60 s -> a second, louder call.
 #
-# Flash with ESPHome: esphome run home-alert-node.yaml
-# Secrets live in secrets.yaml (copy secrets.yaml.example and fill it in).
+# Inputs: two switch jacks (any normally-open switch: button, sip-puff, head switch, buddy
+# button), a door or bed-exit reed sensor for night watch, and a self-test button.
+# Health: heartbeat every 5 minutes, power-cut and low-battery alerts, so a dead node is noticed.
+#
+# Flash:  esphome run home-alert-node.yaml   (copy secrets.yaml.example to secrets.yaml first)
+# Wiring: see firmware/README.md. Not yet tested on hardware: validate before relying on it.
 
 substitutions:
-  node_name: home-alert-node
-  friendly_name: "Home Alert Node"
-  # Pick a long, random ntfy topic. Anyone who knows it can read and send alerts.
-  alert_buzzer_seconds: "30"
+  node_id: bedside-node
+  # Shown to caregivers: "Ravi needs help". Change to the person's name or the room.
+  person: "Bedside call"
+  ntfy_server: !secret ntfy_server
+  ntfy_topic: !secret ntfy_topic
+  # Night window for the door / bed-exit sensor (hours, 24 h clock, local time).
+  night_from: "21"
+  night_to: "7"
+  escalate_after_ms: "60000"
+  watch_for_ms: "300000"
 
 esphome:
-  name: $node_name
-  friendly_name: $friendly_name
+  name: home-alert-node
+  friendly_name: Home Alert Node
+  includes:
+    - hah.h
+  on_boot:
+    priority: -100
+    then:
+      - delay: 15s
+      - script.execute: send_heartbeat
 
 esp32:
   board: esp32dev
   framework:
-    type: arduino
+    type: esp-idf
 
 logger:
 
@@ -34,65 +52,324 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  # If Wi-Fi is down, the node still works locally: the buzzer sounds on press.
+  # Without Wi-Fi the node still works locally: the buzzer sounds on every press.
   ap:
     ssid: "Home Alert Fallback"
     password: !secret fallback_password
 
-http_request:
-  timeout: 5s
+# Lets a carer join the fallback hotspot and enter new Wi-Fi details from a phone.
+captive_portal:
 
-# Call switch: any normally-open switch wired between GPIO4 and GND.
-# Sip-puff and big-button inputs can be added as more binary_sensor entries.
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Asia/Kolkata
+
+http_request:
+  timeout: 8s
+  verify_ssl: false
+
+globals:
+  - id: alert_id
+    type: std::string
+    initial_value: '""'
+  - id: alert_code
+    type: std::string
+    initial_value: '""'
+  - id: alert_kind
+    type: std::string
+    initial_value: '""'
+  - id: alert_urgency
+    type: std::string
+    initial_value: '""'
+  - id: alert_started
+    type: uint32_t
+    initial_value: "0"
+  - id: alert_epoch_ms
+    type: uint64_t
+    initial_value: "0"
+  - id: alert_step
+    type: int
+    initial_value: "0"
+  - id: acked
+    type: bool
+    initial_value: "true"
+  - id: low_battery_sent
+    type: bool
+    initial_value: "false"
+
+# On-board LED: blinks when Wi-Fi or the server is not reachable.
+status_led:
+  pin: GPIO2
+
+# ---------------- inputs ----------------
 binary_sensor:
+  # Switch jack 1 (3.5 mm): any normally-open switch between GPIO4 and GND.
   - platform: gpio
-    id: call_switch
-    name: "Call switch"
+    id: call_switch_1
+    name: "Call switch 1"
     pin:
       number: GPIO4
       mode: INPUT_PULLUP
       inverted: true
     filters:
-      - delayed_on: 50ms
+      - delayed_on: 60ms
     on_press:
-      - switch.turn_on: alarm_buzzer
-      - script.execute: raise_alert
+      - script.execute:
+          id: raise_alert
+          code: "help"
+          kind: "call"
+          urgency: "urgent"
 
-# Loud local alarm (active buzzer on GPIO5).
-switch:
+  # Switch jack 2: a second switch (big button by the bed, sip-puff, a carer's button).
   - platform: gpio
-    id: alarm_buzzer
+    id: call_switch_2
+    name: "Call switch 2"
+    pin:
+      number: GPIO16
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on: 60ms
+    on_press:
+      - script.execute:
+          id: raise_alert
+          code: "help"
+          kind: "call"
+          urgency: "urgent"
+
+  # Door or bed-exit reed sensor: closed = magnet present. Opening at night raises an alert.
+  - platform: gpio
+    id: night_sensor
+    name: "Door or bed sensor"
+    pin:
+      number: GPIO17
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_off: 2s
+    on_release:
+      - if:
+          condition:
+            lambda: |-
+              auto now = id(sntp_time).now();
+              return now.is_valid() && hah::in_night(now.hour, ${night_from}, ${night_to});
+          then:
+            - script.execute:
+                id: raise_alert
+                code: "door-open"
+                kind: "sensor"
+                urgency: "urgent"
+
+  # Physical self-test button: sounds the buzzer and sends a test alert.
+  - platform: gpio
+    id: test_button
+    name: "Self-test button"
+    pin:
+      number: GPIO18
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on: 60ms
+    on_press:
+      - script.execute:
+          id: raise_alert
+          code: "self-test"
+          kind: "test"
+          urgency: "normal"
+
+  # USB power present (5 V through a 100k/100k divider to GPIO35). Off = power cut.
+  - platform: gpio
+    id: mains
+    name: "Mains power"
+    pin:
+      number: GPIO35
+      mode: INPUT
+    filters:
+      - delayed_off: 10s
+      - delayed_on: 10s
+    on_release:
+      - script.execute:
+          id: raise_alert
+          code: "power-out"
+          kind: "power"
+          urgency: "normal"
+    on_press:
+      - script.execute: send_heartbeat
+
+sensor:
+  # Li-ion cell through a 100k/100k divider to GPIO34.
+  - platform: adc
+    id: battery_voltage
+    name: "Battery voltage"
+    pin: GPIO34
+    attenuation: 12db
+    filters:
+      - multiply: 2.0
+    update_interval: 60s
+  - platform: template
+    id: battery_percent
+    name: "Battery"
+    unit_of_measurement: "%"
+    update_interval: 60s
+    lambda: |-
+      float v = id(battery_voltage).state;
+      if (isnan(v)) return NAN;
+      return clamp((v - 3.3f) / (4.2f - 3.3f) * 100.0f, 0.0f, 100.0f);
+    on_value:
+      - if:
+          condition:
+            lambda: 'return !isnan(x) && x < 20 && !id(low_battery_sent) && !id(mains).state;'
+          then:
+            - lambda: 'id(low_battery_sent) = true;'
+            - script.execute:
+                id: raise_alert
+                code: "battery-low"
+                kind: "power"
+                urgency: "normal"
+      - if:
+          condition:
+            lambda: 'return !isnan(x) && x > 40;'
+          then:
+            - lambda: 'id(low_battery_sent) = false;'
+
+# ---------------- outputs ----------------
+switch:
+  # Loud active buzzer on GPIO23 (through a transistor if it draws more than 12 mA).
+  - platform: gpio
+    id: buzzer
     name: "Alarm buzzer"
-    pin: GPIO5
+    pin: GPIO23
+    restore_mode: ALWAYS_OFF
+  # Green "help is coming" light on GPIO19, where the person can see it from the pillow.
+  - platform: gpio
+    id: coming_light
+    name: "Help coming light"
+    pin: GPIO19
     restore_mode: ALWAYS_OFF
 
+# ---------------- logic ----------------
 script:
+  # Start a new alert. A press during an open call sends the next call at once instead.
   - id: raise_alert
-    mode: restart
+    mode: queued
+    max_runs: 4
+    parameters:
+      code: string
+      kind: string
+      urgency: string
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(acked) && kind == "call" && id(alert_kind) == "call";'
+          then:
+            - lambda: 'id(alert_step) += 1;'
+            - script.execute: publish_alert
+          else:
+            - lambda: |-
+                id(alert_id) = hah::new_id();
+                id(alert_code) = code;
+                id(alert_kind) = kind;
+                id(alert_urgency) = urgency;
+                id(alert_started) = millis();
+                auto now = id(sntp_time).now();
+                id(alert_epoch_ms) = now.is_valid() ? (uint64_t) now.timestamp * 1000ULL : 0;
+                id(alert_step) = 0;
+                id(acked) = false;
+            - switch.turn_off: coming_light
+            - if:
+                condition:
+                  lambda: 'return kind == "call" || kind == "test";'
+                then:
+                  - switch.turn_on: buzzer
+            - script.execute: publish_alert
+            - if:
+                condition:
+                  lambda: 'return kind == "test";'
+                then:
+                  - delay: 2s
+                  - switch.turn_off: buzzer
+                  - lambda: 'id(acked) = true;'
+                else:
+                  - script.execute: watch_ack
+
+  - id: publish_alert
+    mode: queued
     then:
       - http_request.post:
-          url: !secret ntfy_url
+          url: "${ntfy_server}/"
           request_headers:
-            Title: "Help needed (bedside call)"
-            Priority: "urgent"
-            Tags: "rotating_light"
-          body: "The bedside call button was pressed. Please check on the person now."
-      - delay: $alert_buzzer_seconds s
-      - switch.turn_off: alarm_buzzer
+            Content-Type: application/json
+          body: !lambda |-
+            return hah::alert_json("${ntfy_server}", "${ntfy_topic}", id(alert_id), id(alert_kind), id(alert_code),
+                                   id(alert_urgency), "${node_id}", "${person}", id(alert_epoch_ms), id(alert_step));
 
-# Self-test: sounds the buzzer and sends a test alert. Use it weekly so you
-# know the phone path still works.
+  # Poll the control topic for "On my way". Escalate once if nobody answers in time.
+  - id: watch_ack
+    mode: restart
+    then:
+      - while:
+          condition:
+            lambda: 'return !id(acked) && (millis() - id(alert_started)) < ${watch_for_ms};'
+          then:
+            - delay: 4s
+            - http_request.get:
+                url: "${ntfy_server}/${ntfy_topic}-ctl/raw?poll=1&since=10m"
+                capture_response: true
+                max_response_buffer_size: 4096
+                on_response:
+                  then:
+                    - lambda: |-
+                        if (hah::has_ack(body, id(alert_id))) id(acked) = true;
+            - if:
+                condition:
+                  lambda: 'return !id(acked) && id(alert_step) == 0 && (millis() - id(alert_started)) > ${escalate_after_ms};'
+                then:
+                  - lambda: 'id(alert_step) = 1;'
+                  - switch.turn_on: buzzer
+                  - script.execute: publish_alert
+      - switch.turn_off: buzzer
+      - if:
+          condition:
+            lambda: 'return id(acked);'
+          then:
+            # Two short chirps and the green light: "someone is coming".
+            - switch.turn_on: buzzer
+            - delay: 120ms
+            - switch.turn_off: buzzer
+            - delay: 150ms
+            - switch.turn_on: buzzer
+            - delay: 120ms
+            - switch.turn_off: buzzer
+            - switch.turn_on: coming_light
+            - delay: 120s
+            - switch.turn_off: coming_light
+          else:
+            # Nobody answered within the watch window: mark done so the next press starts fresh.
+            - lambda: 'id(acked) = true;'
+
+  - id: send_heartbeat
+    mode: single
+    then:
+      - http_request.post:
+          url: "${ntfy_server}/${ntfy_topic}-ctl"
+          body: !lambda |-
+            auto now = id(sntp_time).now();
+            uint64_t ms = now.is_valid() ? (uint64_t) now.timestamp * 1000ULL : 0;
+            float b = id(battery_percent).state;
+            return hah::heartbeat("${node_id}", "${person}", ms, isnan(b) ? -1 : (int) b, id(mains).state);
+
+interval:
+  - interval: 5min
+    then:
+      - script.execute: send_heartbeat
+
 button:
   - platform: template
     name: "Self test"
     on_press:
-      - switch.turn_on: alarm_buzzer
-      - http_request.post:
-          url: !secret ntfy_url
-          request_headers:
-            Title: "Test: Home Alert Node"
-            Priority: "default"
-            Tags: "white_check_mark"
-          body: "Self-test OK. This is only a test."
-      - delay: 3s
-      - switch.turn_off: alarm_buzzer
+      - script.execute:
+          id: raise_alert
+          code: "self-test"
+          kind: "test"
+          urgency: "normal"

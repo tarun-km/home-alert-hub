@@ -1,0 +1,12 @@
+{
+  "appId": "org.opensourcearena.homealerthub",
+  "appName": "Home Alert Hub",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#050505",
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "LocalNotifications": { "iconColor": "#F26414" }
+  }
+}
