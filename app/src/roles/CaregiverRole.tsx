@@ -385,7 +385,7 @@ function Alarm({ record, now, onAnswer, onPass }: { record: AlertRecord; now: nu
     return () => window.removeEventListener('keydown', k);
   }, []);
   return (
-    <main className="full on-light" role="alertdialog" aria-label={t('care.needs', { from: record.event.from })}>
+    <div className="full on-light" role="alertdialog" aria-modal="true" aria-label={t('care.needs', { from: record.event.from })}>
       <div className="row spread">
         <span className="eyebrow">{record.steps > 1 ? t('care.step', { n: record.steps }) : test ? t('common.test') : labelFor(record.event)}</span>
         <span className="title num">{clockText(now - record.raisedAt)}</span>
@@ -409,6 +409,6 @@ function Alarm({ record, now, onAnswer, onPass }: { record: AlertRecord; now: nu
           )}
         </div>
       </div>
-    </main>
+    </div>
   );
 }

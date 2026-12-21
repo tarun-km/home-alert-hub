@@ -27,6 +27,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Accessibility audit of every screen (axe, WCAG 2.2 AA)
+        run: npm run a11y
 
   windows:
     name: Windows app makes a real call

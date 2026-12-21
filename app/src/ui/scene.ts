@@ -170,7 +170,12 @@ class Scene {
     this.canvas = canvas;
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
     const root = document.documentElement;
-    if (!gl || !this.compile(gl)) {
+    // Without a real graphics chip the lens would be drawn by the processor, which then answers
+    // key presses late. A call must never wait for the light, so those machines get the CSS lens.
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    const chip = gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : '';
+    const software = /swiftshader|llvmpipe|softpipe|basic render|software/i.test(chip) && !location.search.includes('gl=force');
+    if (!gl || software || !this.compile(gl)) {
       root.dataset.gl = 'off';
       return () => {};
     }
@@ -234,6 +239,10 @@ class Scene {
 
   set(t: Partial<SceneTarget>) {
     this.target = { ...REST, ...t };
+    // The CSS lens reads the same state from <html>.
+    const d = document.documentElement;
+    d.dataset.light = this.target.flood > 0.5 ? 'flood' : this.target.sweep > 0.5 ? 'sweep' : this.target.dim > 0.5 ? 'rest' : 'ember';
+    d.style.setProperty('--flood', `rgb(${this.target.floodColor.map((v) => Math.round(v * 255)).join(' ')})`);
     this.dirty = true;
   }
 
@@ -320,12 +329,17 @@ class Scene {
     const before = performance.now();
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     // Cheap phones: if frames keep coming late, draw fewer pixels and drop the glass blur.
-    if (lively && dt > 0.055 && before - this.start0 > 3000) this.slow++;
-    else this.slow = Math.max(0, this.slow - 0.2);
-    if (this.slow > 25 && this.quality > 0.4) {
-      this.quality *= 0.75;
+    if (lively && dt > 0.055 && before - this.start0 > 1500) this.slow += dt > 0.1 ? 3 : 1;
+    else this.slow = Math.max(0, this.slow - 0.3);
+    if (this.slow > 18) {
       this.slow = 0;
       document.documentElement.dataset.perf = 'low';
+      if (this.quality > 0.4) this.quality *= 0.65;
+      else {
+        // Still slow at the lowest quality: give the time back to the app.
+        document.documentElement.dataset.gl = 'off';
+        cancelAnimationFrame(this.raf);
+      }
     }
   }
 }

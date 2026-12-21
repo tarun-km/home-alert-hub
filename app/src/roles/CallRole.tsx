@@ -186,7 +186,7 @@ export function CallRole() {
       ) : (
         <div className="cols mid">
           <section className="stack center" style={{ gap: 20 }}>
-            <button className={`call-target ${focusCls('call')}`} data-scan-id="call" onClick={onClick('call')} aria-label={t('call.button')}>
+            <button className={`call-target ${focusCls('call')}`} data-scan-id="call" onClick={onClick('call')}>
               <Lens className="call-lens">
                 <Ring progress={Math.max(input.holdProgress, input.focused === 'call' ? input.dwellProgress : 0)} />
                 <Icon name="bell" />

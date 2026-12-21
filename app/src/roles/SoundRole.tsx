@@ -190,7 +190,7 @@ export function SoundRole() {
     return (
       <>
         <div className={`flash-layer ${takeover.urgent && !settings.a11y.reduceMotion ? 'on' : ''}`} />
-        <main className="full on-light" role="alertdialog" aria-label={takeover.label} onClick={dismiss}>
+        <div className="full on-light" role="alertdialog" aria-modal="true" aria-label={takeover.label} onClick={dismiss}>
           <div className="row spread">
             <span className="eyebrow">{t('sound.heard')}</span>
             <span className="subtitle">{ago(takeover.at, now)}</span>
@@ -214,7 +214,7 @@ export function SoundRole() {
               <Icon name="check" /> {t('sound.gotIt')}
             </button>
           </div>
-        </main>
+        </div>
       </>
     );
   }

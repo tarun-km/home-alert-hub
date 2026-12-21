@@ -95,6 +95,7 @@ More: [architecture](docs/ARCHITECTURE.md), [design system](docs/DESIGN.md), [so
 | The same on a home network with no internet server | Same test, own server |
 | Android app sends a call from a switch press and shows the answer | [Automated test](app/scripts/e2e-android.mjs) on an emulator in CI |
 | Escalation, fallback, message budget, switch filtering, sound rules, colour contrast | 43 unit tests |
+| Every screen against WCAG 2.2 AA | Automated [axe audit](app/scripts/a11y.mjs). It finds common problems, not all of them |
 | ESP32 firmware | Compiles. **Never run on real hardware** |
 
 **Not tested yet:** with disabled people or caregivers, on low-end phones, overnight, SMS on a real SIM, and sound detection on real recordings (only on synthetic sounds). Our targets are delivery within 10 seconds in 95% of tests, and caregivers waking in 9 of 10 night tests. The app measures both on your own device, but nobody has measured them in a real home yet.

@@ -43,7 +43,7 @@ page.on('pageerror', (e) => check('no page errors', false, e.message));
 try {
   await page.getByText('Who is this device for?').waitFor({ timeout: 60000 });
   await page.waitForTimeout(2500);
-  check('the lens is drawn with WebGL', (await page.evaluate(() => document.documentElement.dataset.gl)) === 'on');
+  console.log('INFO  lens drawn with', (await page.evaluate(() => document.documentElement.dataset.gl)) === 'on' ? 'WebGL' : 'CSS (no graphics chip)');
   shot('1-setup');
   await page.locator('.bento .tile').first().click();
   await page.locator('input').first().fill(`http://${host}:${mini.port}/${topic}`);

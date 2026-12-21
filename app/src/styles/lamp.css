@@ -115,14 +115,21 @@ body {
   height: 100%;
   display: block;
 }
+/* The CSS lens, for devices without a graphics chip or WebGL2. Same states, almost no work. */
 [data-gl='off'] .backdrop {
   background:
-    radial-gradient(120% 60% at 50% 115%, rgba(242, 100, 20, 0.5), transparent 62%),
-    radial-gradient(70% 40% at 90% -5%, rgba(253, 167, 63, 0.18), transparent 70%),
+    radial-gradient(120% 60% at 50% 115%, rgba(242, 100, 20, 0.42), transparent 62%),
+    radial-gradient(90% 46% at 50% 24%, rgba(242, 100, 20, 0.22), transparent 70%),
     var(--black);
 }
-[data-gl='off'][data-flood='true'] .backdrop {
-  background: linear-gradient(160deg, var(--orange-soft), var(--orange) 60%);
+[data-gl='off'] .backdrop canvas {
+  display: none;
+}
+[data-gl='off'][data-light='flood'] .backdrop {
+  background: radial-gradient(90% 60% at 50% 26%, color-mix(in srgb, var(--flood) 62%, #ffe2bd), var(--flood) 75%);
+}
+[data-gl='off'][data-light='rest'] .backdrop {
+  background: #030303;
 }
 .lens {
   position: relative;
@@ -133,8 +140,37 @@ body {
 }
 [data-gl='off'] .lens {
   background:
-    repeating-radial-gradient(circle at 50% 50%, transparent 0 9px, rgba(0, 0, 0, 0.3) 9px 11px),
-    radial-gradient(circle at 42% 32%, #ffb46a, var(--orange) 48%, #7a2a05);
+    radial-gradient(circle, #ffdfbd 0, #fdb469 10%, #f47a2c 24%, transparent 24.6%),
+    repeating-radial-gradient(circle, transparent 0 1.75%, rgba(20, 6, 0, 0.62) 2.05% 2.45%, transparent 2.75% 3.1%),
+    radial-gradient(circle at 36% 26%, #ff9d50, #dd5a10 42%, #5e1f05 88%);
+  box-shadow: 0 0 90px rgba(242, 100, 20, 0.42);
+}
+[data-gl='off'][data-light='sweep'] .lens::after {
+  content: '';
+  position: absolute;
+  inset: -70%;
+  z-index: -1;
+  border-radius: 50%;
+  background: conic-gradient(transparent 0 6%, rgba(253, 150, 60, 0.6) 11%, transparent 16% 56%, rgba(253, 150, 60, 0.6) 61%, transparent 66%);
+  -webkit-mask: radial-gradient(closest-side, #000 30%, transparent);
+  mask: radial-gradient(closest-side, #000 30%, transparent);
+  animation: turn 3.4s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+[data-gl='off'][data-light='flood'] .lens {
+  background: repeating-radial-gradient(circle, transparent 0 2.1%, rgba(60, 20, 0, 0.13) 2.3% 2.7%, transparent 3% 3.1%), rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+}
+[data-gl='off'][data-light='rest'] .lens {
+  filter: brightness(0.28);
+  box-shadow: none;
+}
+[data-gl='off'] .lens > * {
+  position: relative;
 }
 
 /* ---------- page ---------- */
@@ -292,6 +328,10 @@ p {
 }
 
 /* ---------- top bar ---------- */
+.shell > header {
+  position: relative;
+  z-index: 2;
+}
 .topbar {
   display: flex;
   align-items: center;

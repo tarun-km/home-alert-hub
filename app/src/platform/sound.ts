@@ -21,7 +21,9 @@ export function audioContext(): AudioContext {
 export async function unlockAudio(): Promise<boolean> {
   try {
     const c = audioContext();
-    if (c.state !== 'running') await c.resume();
+    // Some devices never answer resume() (no audio output, or no tap yet). Never wait for them:
+    // setup and calls must go on without sound.
+    if (c.state !== 'running') await Promise.race([c.resume(), new Promise((r) => setTimeout(r, 700))]);
     // A silent blip keeps some WebViews from suspending again.
     const g = c.createGain();
     g.gain.value = 0;
