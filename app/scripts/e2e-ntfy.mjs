@@ -1,15 +1,22 @@
 // End-to-end check of the Windows app over a real ntfy server: two separate copies of the app,
 // driven through the real interface. Usage: npm run build && node scripts/e2e-ntfy.mjs
-// Set APP to a packaged .exe to test that instead. NTFY picks another server.
+// Set APP to a packaged .exe to test that instead.
+//   NTFY=local   runs against a small test server on this computer's network address (used in CI)
+//   NTFY=<url>   runs against your own ntfy server
 // Creates a random throwaway household. Sends about fifteen messages.
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright-core';
 import electron from 'electron';
+import { startMiniNtfy } from './mini-ntfy.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const server = process.env.NTFY ?? 'https://ntfy.sh';
+const mini = process.env.NTFY === 'local' ? await startMiniNtfy() : null;
+// Use the network address, not localhost: that is what a phone or PC at home would really connect to.
+const lan = Object.values(networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address ?? '127.0.0.1';
+const server = mini ? `http://${lan}:${mini.port}` : (process.env.NTFY ?? 'https://ntfy.sh');
+console.log('server', server);
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const apps = [];
@@ -37,12 +44,21 @@ async function device() {
 // 1. The person's bedside phone starts a new home.
 const bed = await device();
 await bed.locator('.bento .tile').first().click();
-await bed.getByRole('button', { name: 'Set up a new home' }).click();
+if (server === 'https://ntfy.sh') await bed.getByRole('button', { name: 'Set up a new home' }).click();
+else {
+  const fresh = 'hah-' + Array.from({ length: 20 }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 31)]).join('');
+  await bed.locator('input').first().fill(`${server}/${fresh}`);
+  await bed.getByRole('button', { name: 'Join', exact: true }).click();
+  globalThis.code = `${server}/${fresh}`;
+}
 await bed.locator('input').first().fill('Ravi');
-await bed.getByRole('button', { name: 'Next' }).click();
-const code = (await bed.locator('.code').innerText()).trim();
+let code = globalThis.code;
+if (!code) {
+  await bed.getByRole('button', { name: 'Next' }).click();
+  code = (await bed.locator('.code').innerText()).trim();
+}
 await bed.getByRole('button', { name: 'Start' }).click();
-check('bedside device set up with a new code', /^hah(-[a-z0-9]{4}){5}$/.test(code));
+check('bedside device is set up with a private code', /hah(-?[a-z0-9]{4}){5}$/.test(code));
 
 // 2. The caregiver joins with that code.
 const care = await device();
@@ -81,7 +97,7 @@ const again = await seen(bed, 'Anita cannot come');
 check('"I can\'t go" triggers the next call at once', again < 10000, `${again} ms`);
 
 // 6. A caregiver who only has the ntfy app answers from the notification button.
-const topic = 'hah-' + code.replace(/^hah-/, '').replace(/-/g, '');
+const topic = 'hah-' + code.replace(/^.*hah-/, '').replace(/-/g, '');
 const feed = await (await fetch(`${server}/${topic}/json?poll=1&since=5m`)).text();
 const last = JSON.parse(feed.trim().split('\n').at(-1));
 const action = last.actions?.[0];
@@ -91,6 +107,7 @@ const viaApp = await seen(bed, 'Someone is coming');
 check('answering from the plain ntfy app reaches the bedside', viaApp < 10000, `${viaApp} ms`);
 
 await Promise.all(apps.map((a) => a.close()));
+mini?.close();
 const failed = results.filter((x) => !x).length;
 console.log(failed ? `${failed} failed` : `all ${results.length} checks passed`);
 process.exit(failed ? 1 : 0);

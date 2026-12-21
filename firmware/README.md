@@ -1,56 +1,66 @@
-# Home Alert Node: firmware (v1 slice)
+# ESP32 call button
 
-This is the first working slice of [Home Alert Hub](../README.md). It covers the one job the project must do flawlessly:
+A call button that needs no phone or tablet at the bedside. One press sounds a buzzer and rings every caregiver's phone. When a caregiver taps **On my way**, the buzzer stops, chirps twice, and a green light tells the person that someone is coming.
 
-> Raise a clear alert with one switch press, and relay it to the caregiver's phone.
+> **It compiles with ESPHome 2026.12, but nobody has run it on real hardware yet.** Try it on a desk first, and tell us what you find.
 
-When the call switch is pressed, the node:
+## Parts
 
-1. Sounds a loud local buzzer for 30 seconds.
-2. Sends an urgent push alert to the caregiver's phone through [ntfy](https://ntfy.sh).
+| Part | Note |
+|---|---|
+| ESP32 DevKit (`esp32dev`) | Any common ESP32-WROOM board |
+| 1 or 2 mono 3.5 mm jacks | Fits standard accessibility switches: big button, sip-puff, head or cheek switch |
+| Active buzzer, loud | Use an NPN transistor (such as 2N2222) if it draws more than 12 mA |
+| Green LED + 330 Ω resistor | The "help is coming" light. Mount it where the person can see it lying down |
+| Push button | Self-test |
+| Optional: reed switch and magnet | Door or bed exit at night |
+| Optional: Li-ion cell with charger/boost board, four 100 kΩ resistors | Keeps working in a power cut |
 
-The self-test button sounds the buzzer and sends a test alert, so the caregiver can check the path works each week.
+The project aims for under Rs 2,500 in total. We have not priced a full build yet.
 
-**Not in this slice yet:** BLE and 3.5 mm switch inputs beyond the one GPIO, the sound-relay classifier, mains and battery alerts, Home Assistant integration, and SMS fallback. See the Version 1 list in the [README](../README.md).
+## Wiring
 
-## Parts (indicative)
+| Pin | Connect |
+|---|---|
+| GPIO4, GPIO16 | Switch jack 1 and 2, other side to GND |
+| GPIO17 | Reed switch, other side to GND |
+| GPIO18 | Self-test button, other side to GND |
+| GPIO23 | Buzzer (through the transistor) |
+| GPIO19 | Green LED through 330 Ω to GND |
+| GPIO34 | Battery +, halved by two 100 kΩ resistors |
+| GPIO35 | USB 5 V, halved by two 100 kΩ resistors |
 
-- ESP32 dev board (ESP32-DevKitC or similar)
-- Normally-open push switch (or a 3.5 mm switch jack) on GPIO4 and GND
-- Active 5 V buzzer on GPIO5 with a transistor or MOSFET driver if the buzzer draws more than the pin can supply
+GPIO34 and 35 accept 3.3 V at most, so do not skip the resistors. **Without a battery circuit, connect GPIO35 to 3.3 V**, or the node will report a power cut.
 
-Check current prices and the Rs 2,500 BOM limit before ordering. Pinout must be checked against your board.
-
-## Build
+## Install
 
 1. Install [ESPHome](https://esphome.io/guides/installing_esphome).
-2. Copy `secrets.yaml.example` to `secrets.yaml` and fill it in. Use a long random ntfy topic.
-3. Flash:
+2. Copy `secrets.yaml.example` to `secrets.yaml`. Enter your Wi-Fi, and the home code from the app (Settings > Home) **without dashes after `hah-`**.
+3. In `home-alert-node.yaml`, set `person` to the person's name. Caregivers will read "Ravi needs help".
+4. Connect the board and flash it:
 
-```powershell
+```bash
 esphome run home-alert-node.yaml
 ```
 
-4. Install the ntfy app on the caregiver's phone and subscribe to the same topic.
+On Windows, run this in PowerShell, not Git Bash. If your user folder has a space in its name, first set a cache folder without spaces: `$env:ESPHOME_ESP_IDF_PREFIX = 'C:\esp'`.
 
-## Test without hardware
+5. Press the self-test button. Caregivers get "Test: Ravi".
 
-The phone path can be checked before the node is built:
+## What it does
 
-```powershell
-$env:NTFY_TOPIC = "your-long-random-topic"
-python tools/send_test_alert.py
-```
+| Event | Action |
+|---|---|
+| Switch pressed | Buzzer and urgent push. Another press calls again |
+| No answer in 60 s | Second push |
+| Someone answers | Buzzer off, two chirps, green light for 2 minutes |
+| Nobody answers in 5 min | Buzzer stops; the next press starts a new call |
+| Door or bed sensor opens, 21:00 to 7:00 | Urgent push, no buzzer |
+| Power cut, or battery under 20% | Push |
+| Every 30 min | Health signal, so caregivers notice a dead button |
 
-Run the unit tests:
+## Limits
 
-```powershell
-python tools/test_send_test_alert.py
-```
-
-## Status and limits
-
-- **Not yet tested** on a real ESP32, buzzer or switch. The YAML has not been compiled with ESPHome in this repo. Validate it with `esphome config home-alert-node.yaml` before flashing.
-- Alerts depend on Wi-Fi and the internet. Local buzzer still works if they fail.
-- This is not a medical device or an emergency service. Test it with real users and qualified professionals before anyone relies on it.
-- ntfy topics are public secrets. Anyone who knows the topic can read and send alerts. Do not share it in issues or commits.
+- It needs Wi-Fi to reach phones. The buzzer works without it.
+- It does not send SMS.
+- It is not a medical device or an emergency service.

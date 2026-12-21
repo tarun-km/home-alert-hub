@@ -1,7 +1,7 @@
 {
   "name": "home-alert-hub",
   "productName": "Home Alert Hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Disability-adaptive bedside call, sound awareness and caregiver alerting. Free and open source.",
   "author": "Open-Source Arena contributors",
   "license": "MIT",
@@ -15,10 +15,11 @@
     "preview": "vite preview --port 4173",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "desktop": "vite build && electron .",
-    "dist:win": "vite build && electron-builder --win nsis --publish never",
-    "android:sync": "vite build && cap sync android",
-    "screenshots": "node scripts/screenshots.mjs"
+    "desktop": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win nsis --publish never",
+    "android:sync": "npm run build && cap sync android",
+    "screenshots": "node scripts/screenshots.mjs && python scripts/film.py",
+    "e2e": "node scripts/e2e-ntfy.mjs"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^6.0.0",
@@ -55,12 +56,14 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "package.json"
+      "build-resources/icon.png",
+      "package.json",
+      "!node_modules/**/*"
     ],
     "win": {
       "target": "nsis",
       "icon": "build-resources/icon.png",
-      "artifactName": "HomeAlertHub-Setup-${version}.${ext}"
+      "artifactName": "HomeAlertHub-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,

@@ -4,7 +4,7 @@
   "webDir": "dist",
   "android": {
     "backgroundColor": "#050505",
-    "allowMixedContent": false
+    "allowMixedContent": true
   },
   "plugins": {
     "LocalNotifications": { "iconColor": "#F26414" }

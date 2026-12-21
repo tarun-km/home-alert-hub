@@ -19,12 +19,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
 
-if (process.env.HAH_CAPTURE) {
-  // Screenshot runs use a throwaway profile so they never see real settings.
-  const fs = require('node:fs');
-  const os = require('node:os');
-  app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'hah-capture-')));
-} else if (!app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock()) {
   app.quit();
 }
 
@@ -32,14 +27,10 @@ let win = null;
 let blockerId = null;
 
 function createWindow() {
-  const capture = !!process.env.HAH_CAPTURE;
-  const [cw, ch] = (process.env.HAH_SIZE || '412x915').split('x').map(Number);
   win = new BrowserWindow({
-    width: capture ? cw : 480,
-    height: capture ? ch : 900,
+    width: 480,
+    height: 940,
     useContentSize: true,
-    show: !capture,
-    paintWhenInitiallyHidden: true,
     minWidth: 360,
     minHeight: 600,
     backgroundColor: '#050505',
@@ -54,19 +45,7 @@ function createWindow() {
       backgroundThrottling: false,
     },
   });
-  // HAH_CAPTURE=<file.png> [HAH_QUERY=demo=call]: render once, save a screenshot and quit.
-  // Used to check a packaged build really renders, and to make the README screenshots.
-  const query = process.env.HAH_QUERY ? `?${process.env.HAH_QUERY}` : '';
-  win.loadURL(`app://local/index.html${query}`);
-  if (process.env.HAH_CAPTURE) {
-    win.webContents.once('did-finish-load', () => {
-      setTimeout(async () => {
-        const image = await win.webContents.capturePage();
-        require('node:fs').writeFileSync(process.env.HAH_CAPTURE, image.toPNG());
-        app.quit();
-      }, Number(process.env.HAH_WAIT_MS || 3000));
-    });
-  }
+  win.loadURL('app://local/index.html');
   // Links open in the real browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);

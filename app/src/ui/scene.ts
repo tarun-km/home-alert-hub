@@ -57,6 +57,7 @@ const float PI = 3.14159265;
 const vec3 DEEP = vec3(.115,.030,.008), ORG = vec3(.949,.392,.078), SOFT = vec3(.992,.655,.247), HOT = vec3(1.,.875,.72);
 
 float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
+float grain(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
   return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
 float fbm(vec2 p){ return .55*vn(p)+.3*vn(p*2.1+7.)+.15*vn(p*4.3+13.); }
@@ -138,7 +139,7 @@ void main(){
   vec2 q = f/uRes-.5; col *= mix(1.-.5*dot(q,q)*1.6,1.,fl);
   col *= 1.-.9*uDim;
   col = min(col, vec3(1.));
-  col += (h21(f+fract(uT)*91.7)-.5)*.042*(1.-.6*uDim)*(1.-uFlat);
+  col += (grain(floor(f)+floor(fract(uT)*97.)*vec2(17.,31.))-.5)*.04*(1.-.6*uDim)*(1.-uFlat);
   o = vec4(col,1.);
 }`;
 

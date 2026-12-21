@@ -68,7 +68,7 @@ time:
 
 http_request:
   timeout: 8s
-  verify_ssl: false
+  verify_ssl: true
 
 globals:
   - id: alert_id

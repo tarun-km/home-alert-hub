@@ -7,8 +7,8 @@ android {
         applicationId "org.opensourcearena.homealerthub"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "0.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +16,26 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Put your own key in android/keystore.properties (git-ignored) to sign releases:
+    //   storeFile=..., storePassword=..., keyAlias=..., keyPassword=...
+    // Without it, release builds use this computer's debug key: fine for trying the app, but
+    // every later update must then be built on the same computer.
+    def keyFile = rootProject.file('keystore.properties')
+    signingConfigs {
+        release {
+            if (keyFile.exists()) {
+                def k = new Properties()
+                keyFile.withInputStream { k.load(it) }
+                storeFile rootProject.file(k['storeFile'])
+                storePassword k['storePassword']
+                keyAlias k['keyAlias']
+                keyPassword k['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
+            signingConfig keyFile.exists() ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

@@ -7,3 +7,4 @@ android/app/build/
 android/build/
 android/.gradle/
 android/local.properties
+e2e-android/
