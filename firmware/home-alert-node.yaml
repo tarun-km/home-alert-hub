@@ -1,0 +1,98 @@
+# Home Alert Hub: bedside call node (v1 slice)
+#
+# One switch press -> local alarm buzzer sounds and a push alert goes to the
+# caregiver's phone through ntfy. Works on Wi-Fi only (SMS and BLE come later).
+#
+# Flash with ESPHome: esphome run home-alert-node.yaml
+# Secrets live in secrets.yaml (copy secrets.yaml.example and fill it in).
+
+substitutions:
+  node_name: home-alert-node
+  friendly_name: "Home Alert Node"
+  # Pick a long, random ntfy topic. Anyone who knows it can read and send alerts.
+  alert_buzzer_seconds: "30"
+
+esphome:
+  name: $node_name
+  friendly_name: $friendly_name
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # If Wi-Fi is down, the node still works locally: the buzzer sounds on press.
+  ap:
+    ssid: "Home Alert Fallback"
+    password: !secret fallback_password
+
+http_request:
+  timeout: 5s
+
+# Call switch: any normally-open switch wired between GPIO4 and GND.
+# Sip-puff and big-button inputs can be added as more binary_sensor entries.
+binary_sensor:
+  - platform: gpio
+    id: call_switch
+    name: "Call switch"
+    pin:
+      number: GPIO4
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on: 50ms
+    on_press:
+      - switch.turn_on: alarm_buzzer
+      - script.execute: raise_alert
+
+# Loud local alarm (active buzzer on GPIO5).
+switch:
+  - platform: gpio
+    id: alarm_buzzer
+    name: "Alarm buzzer"
+    pin: GPIO5
+    restore_mode: ALWAYS_OFF
+
+script:
+  - id: raise_alert
+    mode: restart
+    then:
+      - http_request.post:
+          url: !secret ntfy_url
+          request_headers:
+            Title: "Help needed (bedside call)"
+            Priority: "urgent"
+            Tags: "rotating_light"
+          body: "The bedside call button was pressed. Please check on the person now."
+      - delay: $alert_buzzer_seconds s
+      - switch.turn_off: alarm_buzzer
+
+# Self-test: sounds the buzzer and sends a test alert. Use it weekly so you
+# know the phone path still works.
+button:
+  - platform: template
+    name: "Self test"
+    on_press:
+      - switch.turn_on: alarm_buzzer
+      - http_request.post:
+          url: !secret ntfy_url
+          request_headers:
+            Title: "Test: Home Alert Node"
+            Priority: "default"
+            Tags: "white_check_mark"
+          body: "Self-test OK. This is only a test."
+      - delay: 3s
+      - switch.turn_off: alarm_buzzer
