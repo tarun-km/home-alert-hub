@@ -97,7 +97,7 @@ export const hi: Partial<Record<StringKey, string>> = {
   'call.cancel': 'रद्द करें, मैं ठीक हूँ',
   'call.ok': 'ठीक है',
   'call.caregiversOnline': '{n} देखभाल फ़ोन जुड़े हैं',
-  'call.noCaregivers': 'अभी कोई देखभाल फ़ोन नहीं दिखा',
+  'call.noCaregivers': 'आपके घर के कोड वाले हर फ़ोन पर घंटी बजेगी',
   'call.step.sent': 'भेजा',
   'call.step.seen': 'देखा',
   'call.step.coming': 'आ रहे',

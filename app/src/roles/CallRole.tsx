@@ -284,7 +284,9 @@ function ActiveCall({
       ? t('call.failed')
       : seen
         ? t('call.delivered', { name: record.deliveredTo[0] })
-        : t('call.sendingTo', { names: carers.length ? joinNames(carers) : t('call.someone') });
+        : carers.length
+          ? t('call.sendingTo', { names: joinNames(carers) })
+          : t('call.sending');
   const detail = acked
     ? t('call.answeredIn', { time: clockText(elapsed) })
     : record.passedBy?.length
